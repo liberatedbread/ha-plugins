@@ -71,6 +71,16 @@ Bluetooth Low Energy (BLE) devices require:
 - PAX vape
 - Shining glasses
 - Shining mask
+- Concept2 PM5 rowing monitor (live power, stroke rate, distance)
+- Sensirion SHT31 Smart Gadget (temperature, humidity, battery)
+- Bose Sleepbuds II (sound, volume, stop, battery)
+- Govee RGB, RGBIC and H6101/H6104 lights
+- Hello Fairy lights
+- EmazingLights Spectra hub
+
+This list is not complete; the setup dialog shows every bundled device. If a device
+was renamed or has no automatic match, setup lists all nearby Bluetooth devices so
+you can pick it by address.
 
 ## Known Limitations
 
@@ -117,6 +127,13 @@ After installing the add-on, add Moonshine through **Settings > Devices &
 services > Wyoming Protocol**. If it is not discovered automatically, add it
 manually using the add-on host and port `10300`. Then select it as the
 speech-to-text engine for your voice assistant.
+
+## Cloud Stand-In Add-On
+
+`cloud_standin/` is a DNS server plus local replacements for vendor servers that no
+longer exist: the original Fitbit Aria scale, Enel X JuiceBox telemetry
+(read-only) and the Sengled bulb start-up endpoints. It can also redirect any other
+name to a server you run. See [its documentation](cloud_standin/DOCS.md).
 
 ## Repository Layout
 
