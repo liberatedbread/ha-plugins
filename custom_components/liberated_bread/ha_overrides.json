@@ -67,7 +67,7 @@
           "unit": "Wh",
           "state_topic": "GetInsightParams",
           "state_mapping": {
-            "value": "todaymw"
+            "value": "today_wh"
           },
           "extensions": {
             "soap_service": "urn:Belkin:service:insight:1",
@@ -155,8 +155,10 @@
         {
           "platform": "binary_sensor",
           "name": "Sensor Input",
-          "device_class": "connectivity",
           "state_topic": "GetAttributes",
+          "state_mapping": {
+            "value": "sensor_active"
+          },
           "extensions": {
             "soap_service": "urn:Belkin:service:deviceevent:1",
             "soap_action": "GetAttributes"

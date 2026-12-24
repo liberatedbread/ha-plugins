@@ -291,6 +291,23 @@ class CloudDiscoveryBackend:
         return await self._discover_cloud(method, timeout)
 
 
+async def probe_upnp_host(
+    discovery: Discovery, host: str, port: int
+) -> DiscoveredDevice | None:
+    """Resolve identity and control URLs for a manually entered UPnP host.
+
+    Fetches the device description directly, falling back across the spec's
+    known ports, so a hand-typed address ends up with the same metadata as one
+    found by SSDP.
+    """
+    for method in discovery.methods:
+        if method.type == "ssdp":
+            return await _device_from_location(
+                f"http://{host}:{port}/setup.xml", method, host, discovery
+            )
+    return None
+
+
 async def _device_from_location(
     location: str,
     method: DiscoveryMethod,

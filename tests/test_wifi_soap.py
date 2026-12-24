@@ -383,3 +383,112 @@ def test_wifi_device_entities_prefers_variant_entities() -> None:
 
     dev.variant_entities = [EntityDef(platform="sensor", name="Current Power")]
     assert [e.name for e in dev.entities] == ["Current Power"]
+
+
+# --- PR #8 review regressions ------------------------------------------------
+
+
+def _wemo_entities(device_type: str | None, udn: str | None = None) -> list[str]:
+    from custom_components.liberated_bread.spec.loader import load_specs
+
+    spec = load_specs()["Belkin Wemo Smart Devices"]
+    return [e.name for e in _resolve_variant_entities(spec, device_type, udn)]
+
+
+def test_bundled_wemo_alternate_device_type_gets_entities() -> None:
+    assert _wemo_entities("urn:Belkin:device:sensor:1") == ["Motion", "Relay"]
+
+
+def test_bundled_wemo_variant_falls_back_to_udn_prefix() -> None:
+    assert _wemo_entities(None, "uuid:Insight-1_0-221517K0101769")[1] == "Current Power"
+
+
+def test_match_variant_prefers_longest_udn_prefix() -> None:
+    from custom_components.liberated_bread.wifi.manager import match_variant
+
+    device_type = "urn:Belkin:device:dimmer:1"
+    generic = {"identification": {"device_type": device_type, "udn_prefixes": ["uuid:Dimmer"]}}
+    v2 = {"identification": {"device_type": device_type, "udn_prefixes": ["uuid:Dimmer-2_0"]}}
+    spec = _wemo_spec(variants=[generic, v2])
+    assert match_variant(spec, device_type, "uuid:Dimmer-2_0-1") is v2
+    assert match_variant(spec, device_type, "uuid:Dimmer-1_0-1") is generic
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "params", "state", "brightness"),
+    [
+        ("turn_on", {}, 1, None),
+        ("turn_off", {}, 0, None),
+        ("set_brightness", {"brightness": 255}, 1, 100),
+        ("set_brightness", {"brightness": 128}, 1, 50),
+        ("set_brightness", {"brightness": 1}, 1, 1),
+    ],
+)
+async def test_dimmer_commands_send_wemo_range(name, params, state, brightness) -> None:
+    manager = _manager(_wemo_spec())
+    manager.soap = MagicMock()
+    manager.soap.set_binary_state = AsyncMock(return_value=True)
+    entity = EntityDef(
+        platform="light",
+        name="Dimmer",
+        commands=dict.fromkeys(("turn_on", "turn_off", "set_brightness"), "SetBinaryState"),
+    )
+    await manager.execute_command(entity, name, **params)
+    manager.soap.set_binary_state.assert_awaited_once_with(state, brightness=brightness)
+
+
+@pytest.mark.asyncio
+async def test_dimmer_brightness_is_read_back_in_ha_range() -> None:
+    manager = _manager(_wemo_spec())
+    manager.soap, _ = _client_returning(
+        _envelope(
+            f'<u:GetBinaryStateResponse xmlns:u="{BASICEVENT}">'
+            "<BinaryState>1</BinaryState><brightness>50</brightness>"
+            "</u:GetBinaryStateResponse>"
+        )
+    )
+    entity = EntityDef(platform="light", name="Dimmer", state_topic="GetBinaryState")
+    assert (await manager.request_state(entity))["brightness"] == 128
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("present", "level", "active"), [(1, 0, True), (1, 1, False), (0, 0, False)]
+)
+async def test_maker_sensor_is_parsed_active_low(present, level, active) -> None:
+    deviceevent = "urn:Belkin:service:deviceevent:1"
+    attributes = "".join(
+        f"&lt;attribute&gt;&lt;name&gt;{name}&lt;/name&gt;&lt;value&gt;{value}"
+        "&lt;/value&gt;&lt;/attribute&gt;"
+        for name, value in (("Switch", 1), ("Sensor", level), ("SensorPresent", present))
+    )
+    client, _ = _client_returning(
+        _envelope(
+            f'<u:GetAttributesResponse xmlns:u="{deviceevent}">'
+            f"<attributeList>{attributes}</attributeList></u:GetAttributesResponse>"
+        )
+    )
+    client.control_urls[deviceevent] = "http://192.0.2.10:49153/upnp/control/deviceevent1"
+    manager = _manager(_wemo_spec())
+    manager.soap = client
+    from custom_components.liberated_bread.spec.loader import load_specs
+
+    spec = load_specs()["Belkin Wemo Smart Devices"]
+    entity = _resolve_variant_entities(spec, "urn:Belkin:device:Maker:1")[1]
+    assert await manager.request_state(entity) == {"value": active}
+
+
+def test_insight_energy_is_converted_to_watt_hours() -> None:
+    parsed = _parse_insight_params("8|1|1|1|1|1209600|80|18500|1200000|60000|8000")
+    assert parsed["today_wh"] == 20
+    assert parsed["total_wh"] == 1
+
+
+@pytest.mark.asyncio
+async def test_soap_response_entities_are_rejected() -> None:
+    client, _ = _client_returning(
+        '<!DOCTYPE x [<!ENTITY a "1">]>' + _envelope("<r><BinaryState>&a;</BinaryState></r>")
+    )
+    with pytest.raises(ValueError):
+        await client.get_binary_state()

@@ -31,7 +31,7 @@ from .const import (
 )
 from .spec.loader import load_specs
 from .spec.models import DeviceSpec, Protocol
-from .wifi.discovery import DiscoveredDevice, WifiDiscovery
+from .wifi.discovery import DiscoveredDevice, WifiDiscovery, probe_upnp_host
 from .wifi.identity import (
     derive_device_key,
     normalize_identity,
@@ -139,6 +139,7 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._spec_name is None:
             return await self.async_step_user()
         spec = self._specs[self._spec_name]
+        errors: dict[str, str] = {}
 
         if user_input is not None:
             selected_key = user_input.get("wifi_device")
@@ -172,7 +173,18 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         "needs_resolution": needs_res,
                     },
                 )
-                return await self._create_wifi_entry(spec, device)
+                if spec.device.transport == "upnp" and not needs_res:
+                    # SOAP control needs the service control URLs, and
+                    # rediscovery needs a stable identity.  Neither can be
+                    # derived from a bare address.
+                    probed = None
+                    if spec.device.discovery is not None:
+                        probed = await probe_upnp_host(spec.device.discovery, host, port)
+                    if probed is None:
+                        errors["base"] = "cannot_connect"
+                    device = probed
+                if device is not None:
+                    return await self._create_wifi_entry(spec, device)
 
         discovery = spec.device.discovery
         self._wifi_matches = {}
@@ -207,7 +219,8 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="wifi_discovery",
             data_schema=vol.Schema(schema_fields),
-            errors={} if self._wifi_matches else {"base": "no_devices_found"},
+            errors=errors
+            or ({} if self._wifi_matches else {"base": "no_devices_found"}),
             description_placeholders={"device_type": self._spec_name},
         )
 

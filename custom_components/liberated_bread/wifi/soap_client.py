@@ -13,6 +13,11 @@ from xml.etree import ElementTree
 import aiohttp
 
 try:
+    from defusedxml.ElementTree import fromstring as _parse_xml
+except ImportError:  # pragma: no cover - dependency is declared in manifest.
+    _parse_xml = ElementTree.fromstring
+
+try:
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 except ModuleNotFoundError:  # pragma: no cover - standalone import outside HA.
     def async_get_clientsession(_: object) -> aiohttp.ClientSession:
@@ -26,6 +31,7 @@ _LOGGER = logging.getLogger(__name__)
 _BASICEVENT_SERVICE = "urn:Belkin:service:basicevent:1"
 _INSIGHT_SERVICE = "urn:Belkin:service:insight:1"
 _DEVICEEVENT_SERVICE = "urn:Belkin:service:deviceevent:1"
+_MILLIWATT_MINUTES_PER_WH = 60_000
 
 
 class SoapClient:
@@ -87,7 +93,7 @@ class SoapClient:
     ) -> ElementTree.Element:
         """Send a SOAP action and return the parsed XML response body."""
         raw = await self.call_action(service_type, action_name, args)
-        root = ElementTree.fromstring(raw)
+        root = _parse_xml(raw)
         body = _find_child(root, "{http://schemas.xmlsoap.org/soap/envelope/}Body")
         if body is None:
             raise RuntimeError(f"No SOAP Body in response for {action_name}")
@@ -103,7 +109,12 @@ class SoapClient:
         """Call GetBinaryState and return parsed state dict."""
         elem = await self.call_action_parsed(_BASICEVENT_SERVICE, "GetBinaryState")
         raw = _child_text(elem, "BinaryState") or "0"
-        return _parse_binary_state(raw)
+        result = _parse_binary_state(raw)
+        # Dimmers answer with a sibling <brightness>1-100</brightness> element.
+        brightness = _child_text(elem, "brightness")
+        if brightness is not None and brightness.isdecimal():
+            result["brightness"] = int(brightness)
+        return result
 
     async def set_binary_state(
         self, value: int, brightness: int | None = None
@@ -124,16 +135,10 @@ class SoapClient:
         raw = _child_text(elem, "InsightParams") or ""
         return _parse_insight_params(raw)
 
-    async def get_attributes(self) -> str:
-        """Call GetAttributes on deviceevent and return the raw attribute list."""
-        try:
-            elem = await self.call_action_parsed(
-                _DEVICEEVENT_SERVICE, "GetAttributes"
-            )
-            return _child_text(elem, "attributeList") or ""
-        except Exception:  # noqa: BLE001 - optional probe; absence is not an error.
-            _LOGGER.debug("GetAttributes failed for %s:%s", self.host, self.port)
-            return ""
+    async def get_attributes(self) -> dict[str, Any]:
+        """Call GetAttributes on deviceevent and return ``{name: value}``."""
+        elem = await self.call_action_parsed(_DEVICEEVENT_SERVICE, "GetAttributes")
+        return _parse_attribute_list(_child_text(elem, "attributeList") or "")
 
 
 # -- XML helpers ----------------------------------------------------------------
@@ -209,7 +214,35 @@ def _parse_insight_params(raw: str) -> dict[str, Any]:
             result[label] = _try_int(parts[idx])
         else:
             result[label] = None
+    # The wire unit is milliwatt-minutes, which HA has no unit for.
+    for source, target in (("todaymw", "today_wh"), ("totalmw", "total_wh")):
+        value = result[source]
+        result[target] = (
+            round(value / _MILLIWATT_MINUTES_PER_WH, 3) if isinstance(value, int) else None
+        )
     return result
+
+
+def _parse_attribute_list(raw: str) -> dict[str, Any]:
+    """Parse the XML fragment carried, escaped, inside ``attributeList``.
+
+    The payload is a run of sibling ``<attribute><name>..</name><value>..</value>
+    </attribute>`` elements with no root, so one is added before parsing.
+    """
+    if not raw:
+        return {}
+    attributes: dict[str, Any] = {}
+    for item in _parse_xml(f"<attributes>{raw}</attributes>"):
+        name = _child_text(item, "name")
+        value = _child_text(item, "value")
+        if name and value is not None:
+            attributes[name] = _try_int(value)
+    # The Maker input is active-low, and floats when no sensor is wired up.
+    if "Sensor" in attributes:
+        attributes["sensor_active"] = (
+            attributes.get("SensorPresent", 1) != 0 and attributes["Sensor"] == 0
+        )
+    return attributes
 
 
 def _try_int(value: str) -> int | str:

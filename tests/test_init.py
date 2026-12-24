@@ -98,10 +98,10 @@ async def test_async_migrate_entry_v1_to_v2(hass) -> None:
     # Register the entry so async_update_entry can find it.
     hass.config_entries._entries[entry.entry_id] = entry
     assert await async_migrate_entry(hass, entry) is True
-    # After migration: version bumped to 2, device_id prefixed, unique_id set.
     assert entry.version == 2
-    assert entry.unique_id is not None
-    assert entry.data[CONF_WIFI_DEVICES][0]["device_id"] != "old"
+    assert entry.unique_id == f"{DOMAIN}_Device_aabbccddeeff"
+    # Entity unique_ids embed device_id, so it must survive the migration.
+    assert entry.data[CONF_WIFI_DEVICES][0]["device_id"] == "old"
 
 
 @pytest.mark.asyncio

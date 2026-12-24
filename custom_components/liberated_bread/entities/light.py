@@ -204,7 +204,8 @@ class LiberatedBreadWifiLightEntity(LiberatedBreadWifiEntity, LightEntity):
 
     @property
     def brightness(self) -> int | None:
-        return self._brightness
+        polled = self.mapped_state("brightness")
+        return polled if isinstance(polled, int) else self._brightness
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:

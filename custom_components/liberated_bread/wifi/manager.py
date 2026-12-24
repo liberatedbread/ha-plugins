@@ -38,6 +38,10 @@ _REDISCOVERY_COOLDOWN = 300  # seconds before another SSDP re-resolution attempt
 # Wemo's catch-all service, used when a spec entity declares no explicit one.
 _DEFAULT_SOAP_SERVICE = "urn:Belkin:service:basicevent:1"
 
+# Wemo dimmers take 1-100; Home Assistant uses 0-255.
+_SOAP_BRIGHTNESS_MAX = 100
+_HA_BRIGHTNESS_MAX = 255
+
 
 @dataclass
 class LiberatedBreadWifiDevice:
@@ -91,7 +95,9 @@ class LiberatedBreadWifiManager:
         self._soap_cache: dict[tuple[str, str], tuple[float, Any]] = {}
         self._soap_cache_ttl: float = 3.0
         # Resolve variant entities from the matched variant, falling back to spec.entities.
-        variant_entities = _resolve_variant_entities(spec, variant_key)
+        variant_entities = _resolve_variant_entities(
+            spec, variant_key, self._identity.get("udn")
+        )
         self.devices = {
             device_id: LiberatedBreadWifiDevice(
                 device_id,
@@ -179,6 +185,10 @@ class LiberatedBreadWifiManager:
     ) -> bool:
         """Execute a command for a spec entity."""
         command = entity.commands.get(command_name, command_name)
+        if self._uses_soap and command == "SetBinaryState":
+            # Both directions share one SOAP action, so the state has to come
+            # from which command was asked for.
+            params.setdefault("value", 0 if command_name == "turn_off" else 1)
         await self._with_rediscovery(
             lambda: self._send_command(entity, command, params), "Command"
         )
@@ -493,6 +503,10 @@ class LiberatedBreadWifiManager:
             result = await soap.get_insight_params()
         elif soap_action == "GetBinaryState":
             result = await soap.get_binary_state()
+            if "brightness" in result:
+                result["brightness"] = _soap_to_ha_brightness(result["brightness"])
+        elif soap_action == "GetAttributes":
+            result = await soap.get_attributes()
         else:
             # Generic SOAP action call — return raw response text.
             raw = await soap.call_action(soap_service, soap_action)
@@ -522,6 +536,8 @@ class LiberatedBreadWifiManager:
         if command == "SetBinaryState":
             value = params.get("value", 1)
             brightness = params.get("brightness")
+            if brightness is not None:
+                brightness = _ha_to_soap_brightness(brightness)
             await soap.set_binary_state(value, brightness=brightness)
         elif command == "GetBinaryState":
             # A read-only command (e.g., for "refresh").
@@ -539,28 +555,64 @@ class LiberatedBreadWifiManager:
 # -- Module helpers -------------------------------------------------------------
 
 def _resolve_variant_entities(
-    spec: DeviceSpec, variant_key: str | None
+    spec: DeviceSpec, variant_key: str | None, udn: str | None = None
 ) -> list[EntityDef]:
-    """Resolve per-variant entities from a matched deviceType.
-
-    Looks up the variant in spec.device.variants by its ``device_type`` and
-    returns the ``entities`` block as EntityDef objects.  Falls back to
-    ``spec.entities`` when no variant matches (e.g. non-Wemo devices).
-    """
-    if not variant_key:
+    """Return the matched variant's entities, or ``spec.entities`` if none match."""
+    variant = match_variant(spec, variant_key, udn)
+    raw_entities = (variant or {}).get("entities") or []
+    if not raw_entities:
         return list(spec.entities)
+    return [
+        item if isinstance(item, EntityDef) else EntityDef.from_dict(item)
+        for item in raw_entities
+    ]
 
-    variants: list[dict] = getattr(spec.device, "variants", None) or []
-    for variant in variants:
+
+def match_variant(
+    spec: DeviceSpec, device_type: str | None, udn: str | None = None
+) -> dict[str, Any] | None:
+    """Match a spec variant by deviceType first and UDN prefix second.
+
+    A variant's own ``device_type`` beats another's ``alternate_device_types``.
+    Among variants sharing a type (the two dimmer generations), the longest
+    matching UDN prefix wins, then spec order.
+    """
+    wanted = (device_type or "").strip().lower()
+    udn_lower = (udn or "").strip().lower()
+    best: dict[str, Any] | None = None
+    best_score = (0, 0)
+    for variant in spec.device.variants or []:
         ident = variant.get("identification") or {}
-        dt = (ident.get("device_type") or "").strip()
-        if dt and dt.lower() == variant_key.lower():
-            raw_entities = variant.get("entities") or []
-            if raw_entities:
-                return [EntityDef.from_dict(item) for item in raw_entities]
-            break
+        primary = str(ident.get("device_type") or "").strip().lower()
+        alternates = {
+            str(item).strip().lower() for item in ident.get("alternate_device_types") or []
+        }
+        type_score = 0
+        if wanted:
+            type_score = 2 if wanted == primary else int(wanted in alternates)
+        prefix_score = max(
+            (
+                len(prefix)
+                for prefix in ident.get("udn_prefixes") or []
+                if udn_lower.startswith(prefix.lower())
+            ),
+            default=0,
+        )
+        score = (type_score, prefix_score)
+        if score > best_score:
+            best, best_score = variant, score
+    return best
 
-    return list(spec.entities)
+
+def _ha_to_soap_brightness(value: int) -> int:
+    """Scale 0-255 to 1-100; Wemo ignores a brightness of 0."""
+    scaled = round(int(value) * _SOAP_BRIGHTNESS_MAX / _HA_BRIGHTNESS_MAX)
+    return min(max(scaled, 1), _SOAP_BRIGHTNESS_MAX)
+
+
+def _soap_to_ha_brightness(value: int) -> int:
+    """Scale 0-100 to 0-255."""
+    return round(min(int(value), _SOAP_BRIGHTNESS_MAX) * _HA_BRIGHTNESS_MAX / _SOAP_BRIGHTNESS_MAX)
 
 
 def _spec_uses_soap(spec: DeviceSpec, control_urls: dict[str, str]) -> bool:
