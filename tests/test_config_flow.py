@@ -141,7 +141,11 @@ async def test_wifi_discovery_mac_manual_entry_sets_resolution(hass) -> None:
     flow._specs = {"Device": _spec(protocol=Protocol.WIFI)}
     result = await flow.async_step_wifi_discovery({CONF_HOST: "AA:BB:CC:DD:EE:FF"})
     device = result["data"][CONF_WIFI_DEVICES][0]
-    assert device["host"] == "AA:BB:CC:DD:EE:FF"
+    # A MAC is not routable, so it is stored as identity rather than as the
+    # host.  The empty host is what triggers SSDP re-resolution on setup.
+    assert device["host"] == ""
+    assert device["needs_resolution"] is True
+    assert device["identity"] == {"mac": "aa:bb:cc:dd:ee:ff"}
 
 
 @pytest.mark.asyncio
@@ -167,3 +171,51 @@ def test_spec_needs_aes_ecb_key_helper() -> None:
     assert _spec_needs_aes_ecb_key(_spec(encryption={"algorithm": "aes-128-ecb"})) is True
     assert _spec_needs_aes_ecb_key(_spec(encryption={"algorithm": "aes-128-ecb", "static_key": "x"})) is False
     assert _spec_needs_aes_ecb_key(_spec()) is False
+
+
+_SETUP_XML = """<root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+<deviceType>urn:Belkin:device:insight:1</deviceType>
+<friendlyName>Desk</friendlyName><serialNumber>S1</serialNumber>
+<UDN>uuid:Insight-1_0-S1</UDN>
+<serviceList><service><serviceType>urn:Belkin:service:basicevent:1</serviceType>
+<controlURL>/upnp/control/basicevent1</controlURL></service></serviceList>
+</device></root>"""
+
+
+async def _wemo_manual_flow(hass, monkeypatch, fetch):
+    from custom_components.liberated_bread.spec.loader import load_specs
+    from custom_components.liberated_bread.wifi import discovery
+
+    monkeypatch.setattr(discovery, "_fetch_location_xml", fetch)
+    monkeypatch.setattr(
+        discovery.DiscoveryRouter, "discover_all", AsyncMock(return_value=[])
+    )
+    flow = LiberatedBreadConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+    flow._spec_name = "Belkin Wemo Smart Devices"
+    flow._specs = load_specs()
+    flow.async_set_unique_id = AsyncMock()
+    flow._abort_if_unique_id_configured = lambda: None
+    return await flow.async_step_wifi_discovery({CONF_HOST: "192.0.2.7"})
+
+
+async def test_manual_wemo_host_resolves_upnp_metadata(hass, monkeypatch) -> None:
+    async def fetch(url):
+        # Wemo ports drift; only a fallback port answers.
+        return _SETUP_XML if url == "http://192.0.2.7:49152/setup.xml" else None
+
+    result = await _wemo_manual_flow(hass, monkeypatch, fetch)
+    data = result["data"]
+    assert data["port"] == 49152
+    assert data["control_urls"] == {
+        "urn:Belkin:service:basicevent:1": "http://192.0.2.7:49152/upnp/control/basicevent1"
+    }
+    assert data["wifi_identity"]["udn"] == "uuid:Insight-1_0-S1"
+    assert data["wifi_variant"] == "urn:Belkin:device:insight:1"
+
+
+async def test_manual_wemo_host_unreachable_shows_error(hass, monkeypatch) -> None:
+    result = await _wemo_manual_flow(hass, monkeypatch, AsyncMock(return_value=None))
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "cannot_connect"}

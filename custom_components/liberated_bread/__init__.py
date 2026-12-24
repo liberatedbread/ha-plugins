@@ -204,7 +204,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .wifi.identity import derive_device_key
 
     if entry.version == 1:
-        # V1→V2: device_id prefix and identity format changed.
+        # V1→V2: the config-entry unique_id is now derived from canonical
+        # identity.  The persisted device_id is deliberately left alone: every
+        # entity unique_id embeds it, so changing it would orphan the user's
+        # entities, history and automations.
         wifi_devices = entry.data.get(CONF_WIFI_DEVICES) or []
         if wifi_devices:
             old_id = wifi_devices[0].get("device_id", "")
@@ -223,17 +226,12 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             except Exception:  # noqa: BLE001 - fall back to the old id on any error.
                 new_id = old_id
 
-            new_data = dict(entry.data)
-            new_data[CONF_WIFI_DEVICES] = [
-                {**wifi_devices[0], "device_id": new_id}
-            ]
-
             # Construct the new unique_id so duplicates are detected.
             spec_name = entry.data.get(CONF_SPEC_NAME, "")
             new_unique_id = f"{DOMAIN}_{spec_name}_{new_id}"
 
             hass.config_entries.async_update_entry(
-                entry, data=new_data, unique_id=new_unique_id, version=2
+                entry, unique_id=new_unique_id, version=2
             )
         else:
             hass.config_entries.async_update_entry(entry, version=2)
