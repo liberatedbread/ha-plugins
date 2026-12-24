@@ -300,6 +300,7 @@ services:
             length: 1
             name: "response_header"
             type: "uint8"
+            role: "framing"
       - uuid: "00001005-0000-1000-8000-00805f9b34fb"
         name: "Register Write"
         properties: ["write"]

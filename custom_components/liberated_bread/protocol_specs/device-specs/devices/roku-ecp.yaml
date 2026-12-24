@@ -6,24 +6,59 @@ device:
   name: "Roku External Control Protocol"
   manufacturer: "Roku / TCL"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "wifi"
+  category: "tv"
   transport: "http"
   notes: >
     Roku ECP is a local REST-style HTTP API exposed on port 8060 with no
     authentication. Discovery is two-step: SSDP M-SEARCH for roku:ecp returns
     a LOCATION such as http://<ip>:8060/, then consumers must fetch
     http://<ip>:8060/query/device-info to get XML identity. The same discovered
-    host:8060 is used for /query/*, /keypress/*, /launch/*, /search/browse,
-    and /input/* endpoints. AirPlay mDNS can also locate compatible TCL Roku
+    host:8060 is used for /query/*, /keypress/*, /launch/*, and /input
+    endpoints. AirPlay mDNS can also locate compatible TCL Roku
     TVs but ECP identity comes from /query/device-info.
+    Since Roku OS 14.1 the keypress/keydown/keyup, query/icon,
+    query/tv-channels and query/tv-active-channel commands additionally
+    require Settings > System > Advanced system settings > "Control by
+    mobile apps" = Enabled; query endpoints such as device-info remain open.
+  openness:
+    status: "documented_api"
+    reverse_engineered: true
+    upstream_docs:
+      - url: "https://developer.roku.com/docs/developer-program/dev-tools/external-control-api.md"
+        title: "Roku — External Control Protocol (ECP)"
+        covers: >
+          SSDP discovery, the keypress/keydown/keyup key vocabulary, launch
+          and input endpoints, and the OS 12.0 search sunset notice.
+      - url: "https://sdkdocs-archive.roku.com/External-Control-API_1611563.html"
+        title: "Roku SDK documentation archive — External Control API"
+        covers: >
+          The older command table, including query endpoints the current doc
+          no longer lists.
+    notes: >
+      Roku publishes ECP and encourages third-party clients, which makes this
+      one of the registry's rare documented_api entries. reverse_engineered is
+      still true because the published surface is partial: /query/apps and
+      /query/active-app were dropped from the current doc's command table yet
+      remain live on the observed OS 15.2.4 fleet, and the OS 14.1 "Control by
+      mobile apps" gate below is recorded from community reports and live
+      behaviour, not from the ECP document.
+
   identification:
-    ssdp_search_target: "roku:ecp"
-    mdns_service_type: "_airplay._tcp.local."
+    ssdp_search_targets:
+      - "roku:ecp"
+    # No mdns_service_type. Roku devices advertise AirPlay, but so does every Apple TV, HomePod and
+    # AirPlay-capable speaker or TV. `roku:ecp` (above) is the identifying
+    # signal; this one only says "something here speaks AirPlay".
+    # The `discovery` block below still records it.
     default_port: 8060
-    identity_keys:
-      primary: "serial"
-      secondary: "device_id"
-      display: "user_device_name"
+    # A Roku serves /keypress, /query, /launch and /ecp-session only on
+    # 8060, whatever port its SSDP LOCATION carried — a field TV
+    # advertised 7250. Consumers had been expressing this as a Roku
+    # branch of their own; it is a fact about the device.
+    advertised_port_unreliable: true
 
   discovery:
     methods:
@@ -118,8 +153,46 @@ device:
       notes: >
         ECP has no authentication at all. Anything that can route to port 8060
         can drive the device, so treat network reachability as the entire
-        access control model and expect that some models let the user disable
-        external control in Settings.
+        access control model. Since Roku OS 14.1 there is also a universal
+        on-device gate: Settings > System > Advanced system settings >
+        "Control by mobile apps" must be Enabled or keypress/keydown/keyup,
+        query/icon, query/tv-channels and query/tv-active-channel are
+        rejected.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    exclusivity:
+      single_connection: false
+      single_bond: false
+      recovery: >
+        Nothing is paired, so nothing needs clearing. A 403 (or 400 with "ECP
+        command not allowed in Limited mode.") is the on-device policy gate,
+        not a pairing failure: raise Settings > System > Advanced system
+        settings > Control by mobile apps > Network access from Limited to
+        Enabled (same-LAN) or Permissive.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        No prompt, code or button. What a user may have to change instead is
+        the Roku OS 14.1+ "Control by mobile apps" policy — Limited refuses
+        keypresses and several queries (ecp_common.response_format.gating
+        lists which), Enabled admits same-LAN clients, Permissive admits any
+        source. It is a standing setting, not a timed pairing window.
+    notes: >
+      Plain ECP on 8060 has no client authorisation: nothing is requested,
+      issued or remembered, and any host that can reach the port is answered
+      within the limits of the Control by mobile apps setting. ECP2
+      (protocol_details.ecp2) adds a challenge-response on a WebSocket that
+      gets through Limited mode, but its "client-id" secret is a constant
+      shared by every copy of Roku's own app, not a per-client pairing —
+      there is still no prompt, nothing stored on the TV and nothing to
+      revoke. Its alternative "jwt" method ties the session to a Roku account
+      token fetched from Roku's cloud and is off by default. device.testing
+      is untested, so despite the live probes recorded in `evidence` this
+      block stays at medium.
 
   variants:
     - model: "C113X"
@@ -128,106 +201,937 @@ device:
         model_name: "TCL 50S525"
         roku_model: "C113X"
       characteristics:
-        - "Live device Television Boat observed on Ethernet with Roku OS 15.2.4."
+        - "Live device Living Room TV observed on Ethernet with Roku OS 15.2.4."
     - model: "8116X"
       name: "TCL 32S327 Roku TV"
       identification:
         model_name: "TCL 32S327"
         roku_model: "8116X"
       characteristics:
-        - "Live devices Tugboat and HKTV observed on WiFi with Roku OS 15.2.4."
+        - "Live devices Bedroom TV and Spare TV observed on WiFi with Roku OS 15.2.4."
     - model: "G133X"
       name: "TCL 43S45 Roku TV"
       identification:
         model_name: "TCL 43S45"
         roku_model: "G133X"
       characteristics:
-        - "Live device Sharting Around the House With Mr. Farts observed on Ethernet with Roku OS 15.2.4."
+        - "Live device Kitchen TV observed on Ethernet with Roku OS 15.2.4."
 
+helpful_urls:
+  - title: "Roku External Control Protocol — official developer documentation"
+    url: "https://developer.roku.com/docs/developer-program/dev-tools/external-control-api.md"
+  - title: "python-rokuecp — asynchronous Python ECP client (Home Assistant's backend)"
+    url: "https://github.com/ctalkington/python-rokuecp"
+  - title: "Home Assistant Roku integration"
+    url: "https://www.home-assistant.io/integrations/roku/"
+  - title: "RoMote — open-source Android ECP remote"
+    url: "https://github.com/wseemann/RoMote"
+  - title: "msdrigg/roam — open-source Roku remote with an ECP2 client"
+    url: "https://github.com/msdrigg/roam"
+    description: "Swift implementation of the ECP2 WebSocket session, including the client-id challenge response and its shared key (ECPProtocol.swift)."
+
+  - title: "Roku Streaming Stick user manual"
+    url: "https://www.manualslib.com/manual/696105/Roku-Streaming-Stick.html"
+    kind: "manual"
+    description: >
+      Vendor manual covering the reset button and status light on the stick form factor.
+  - title: "Roku TV user guide (PDF, vendor-hosted)"
+    url: "https://image.roku.com/c3VwcG9ydC1B/RokuTVUserGuide-11-5a-US.pdf"
+    kind: "manual"
+    description: >
+      Vendor guide for the TV platform, which speaks the same ECP this spec documents.
 evidence:
   live_lan_probe:
     date: "2026-07-16"
     devices:
-      - name: "Television Boat"
+      - name: "Living Room TV"
         model: "TCL 50S525"
         roku_model: "C113X"
-        serial: "X00100P9Y6U9"
-        address: "10.69.200.179"
+        serial: "X00100000001"
+        address: "192.168.1.50"
         link: "ethernet"
         software_version: "15.2.4"
-      - name: "Tugboat"
+      - name: "Bedroom TV"
         model: "TCL 32S327"
         roku_model: "8116X"
-        serial: "YK0007372293"
-        address: "10.69.200.99"
+        serial: "YK0000000002"
+        address: "192.168.1.51"
         link: "wifi"
         software_version: "15.2.4"
-      - name: "Sharting Around the House With Mr. Farts"
+      - name: "Kitchen TV"
         model: "TCL 43S45"
         roku_model: "G133X"
-        serial: "X01200VJFAN3"
-        address: "10.69.199.93"
+        serial: "X01200000003"
+        address: "192.168.1.52"
         link: "ethernet"
         software_version: "15.2.4"
-      - name: "HKTV"
+      - name: "Spare TV"
         model: "TCL 32S327"
         roku_model: "8116X"
-        serial: "YK00CE026676"
-        address: "10.69.194.215"
+        serial: "YK0000000004"
+        address: "192.168.1.53"
         link: "wifi"
         software_version: "15.2.4"
+
+  # What "Control by mobile apps" = Limited actually does, probed live. Both
+  # refusal spellings are real: one TV answered 400 and later 403 for the
+  # same endpoint. /query/active-app answered 200 throughout, including a
+  # home-screen reading of <app id="562859" type="home">Roku Dynamic
+  # Menu</app> — note the id IS present there, unlike the older "Roku"
+  # home-screen shape query sources are written against.
+  limited_mode_probe:
+    date: "2026-08-11"
+    setting: 'Settings > System > Advanced system settings > Control by mobile apps = Limited'
+    results:
+      - endpoint: "GET /query/apps"
+        observed: '400 and 403 "ECP command not allowed in Limited mode."'
+      - endpoint: "GET /query/media-player"
+        observed: "403"
+      - endpoint: "POST /keypress/Home"
+        observed: "403"
+      - endpoint: "GET /query/device-info"
+        observed: "200"
+      - endpoint: "GET /query/active-app"
+        observed: "200"
+    apk_teardown: >
+      Static analysis of the official Roku app: in Limited mode it rides
+      "ECP2", an authenticated WebSocket session on the same port 8060. The
+      teardown plus a live re-implementation against this fleet the same day
+      showed the session accepts client-id auth with a fixed shared secret
+      (the one open-source ECP2 clients publish) — no Roku account
+      needed — and that query-apps and key-press both answer 200 over it on
+      a Limited-mode TV. The full protocol is the top-level `ecp2` block.
+      A line-by-line re-audit of the app's code on 2026-08-13
+      confirmed every ECP2 mechanism that block records: the client-id
+      secret's encoded UUID, its nibble transform and the SHA-1 + Base64
+      response construction (the app's client-id challenge-response code), port 8060,
+      the roku:ecp SSDP search target, the ecp-2 WebSocket subprotocol with
+      the Android origin header on /ecp-session, the
+      v1/ecp/token?assert=true JWT endpoint and its ecp2_jwt.enabled
+      remote-config gate, and the app's 55-entry request-type table.
+
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  # Everything needed to build an ECP request byte for byte, in the role
+  # soap_common plays for Wemo. ECP is deliberately plain: the whole request is
+  # the method and the path, and the chosen value (which key, which app) lives
+  # in the path itself rather than in a body.
+  ecp_common:
+    transport: "HTTP"
+    request_format:
+      description: >
+        Requests go to http://<ip>:8060<path>, where <ip> comes from SSDP
+        discovery (the LOCATION header is http://<ip>:8060/). Command POSTs
+        carry an EMPTY body: no Content-Type, no payload, no SOAPACTION — the
+        path is the entire instruction. No authentication exists at any firmware
+        level; see device.setup.credentials.
+      http:
+        url: "http://<ip>:8060<path>"
+        headers: >
+          None required. The device applies its own Host-header sanity check
+          (requests must come from a private/LAN address); a client on the same
+          network sends nothing special to pass it.
+        body: "Empty for every POST command."
+      escaping: >
+        Literal text entry uses the Lit_ key form: POST /keypress/Lit_a types
+        'a', and any UTF-8 character rides percent-encoded after the prefix —
+        /keypress/Lit_%20 is a space. Only the character is percent-encoded;
+        the Lit_ prefix itself is literal.
+    response_format:
+      description: >
+        Command endpoints answer 200 OK with an empty body on success; query
+        endpoints answer XML. A 403 Forbidden means the "Control by mobile
+        apps" gate below is closed — surface that as "enable control on the
+        TV", not as a network failure.
+      gating:
+        setting: >
+          Settings > System > Advanced system settings > "Control by mobile
+          apps", introduced in Roku OS 14.1.
+        description: >
+          The gate does NOT split along command/query lines, which is the
+          trap: it covers the three key endpoints plus three of the queries,
+          and leaves launching and the identity/app queries open. So a client
+          must not suppress the whole control surface on one 403, nor assume
+          a query cannot return one. The lists below name `http_endpoints`
+          entries, so a consumer filters on data rather than parsing this
+          paragraph.
+        gated:
+          - "Keypress"
+          - "Keydown"
+          - "Keyup"
+          - "App Icon"
+          - "TV Channels"
+          - "TV Active Channel"
+        open:
+          - "Device Info"
+          - "Installed Apps"
+          - "Active App"
+          - "Media Player"
+          - "Launch App"
+          - "Install App"
+          - "Custom Input"
+        open_notes: >
+          The gate notice enumerates what it covers, so `open` is everything
+          else — that is the rule these lists follow, not a per-endpoint
+          observation. Launching is open on the observed OS 15.2.4 fleet,
+          which is what makes a channel launcher work on a TV whose remote
+          keys are all refused, and the identity and app queries being open is
+          what lets that launcher build its list at all. Custom Input is open
+          by the same enumeration rule but is the one entry here this project
+          has not exercised: it forwards to whatever app is running, so there
+          is no reply that distinguishes "delivered" from "ignored".
+        limited_mode: >
+          Live correction, probed 2026-08-11 against the OS 15.2.4 fleet
+          (evidence.limited_mode_probe): with "Control by mobile apps" set to
+          the middle "Limited" position, the refusal is BROADER than the gate
+          notice suggests. /query/apps answered "ECP command not allowed in
+          Limited mode." — as HTTP 400 on Living Room TV and HTTP 403 on
+          Kitchen TV and Spare TV, and the same TV
+          switched between the two spellings within minutes — and
+          /query/media-player answered 403, while /query/device-info and
+          /query/active-app kept answering 200 and every keypress answered
+          403. So a client must treat 400-with-that-body as the same refusal
+          403 means, must NOT assume query endpoints are exempt, and must
+          expect the channel list to be unreadable over plain ECP until the
+          setting is raised to Permissive — OR switch to ECP2, the
+          authenticated WebSocket session documented in the `ecp2` block
+          below, which Limited mode does not refuse.
+
+  # ECP2: the authenticated session the official Roku app uses, and the way
+  # through Limited mode. Reverse-engineered from the official Roku app's
+  # ECP session layer and verified
+  # live against the fleet on 2026-08-11 — see evidence.limited_mode_probe.
+  ecp2:
+    transport: "websocket"
+    url: "ws://<ip>:8060/ecp-session"
+    subprotocol: "ecp-2"
+    headers:
+      Sec-WebSocket-Origin: "Android"
+    framing: >
+      JSON text frames. A client request is {"request": "<name>",
+      "request-id": "<n>", ...params}; the device answers {"response":
+      "<name>", "response-id": "<n>", "status": "200", ...} with any payload
+      base64 in content-data beside a content-type, and sends unsolicited
+      notices with "notify" in place of "response". The request names are
+      the ECP paths dashed: query-apps, query-active-app, query-device-info,
+      key-press/key-down/key-up (param-key), launch, input,
+      query-tv-channels-ex, query-icon, set-textedit-text (whole-string text
+      entry — no per-character Lit_ loop needed), and more: the app's
+      request-type table holds 55 entries in all, running from av-sync
+      queries to picture settings.
+    auth:
+      description: >
+        On connect the device sends {"notify": "authenticate",
+        "param-challenge": "<base64>", "param-methods": [...]}. Two methods
+        were offered by every fleet TV: "jwt" — a token from
+        https://auth.prod.mobile.roku.com/v1/ecp/token?assert=true tied to
+        the signed-in Roku account, gated in the app by the remote-config
+        flag ecp2_jwt.enabled, which defaults off — and "client-id", which
+        needs NO account: answer {"request":
+        "authenticate", "request-id": "1", "param-response":
+        base64(SHA-1(challenge + secret))}. The secret is a fixed client
+        id shared by every ECP2 client, published in open-source
+        re-implementations — msdrigg/roam's ECPProtocol.swift (see
+        helpful_urls), and wseemann's RPListening and the Jaku WebSocket
+        client carry it too:
+        the UUID 95E610D0-7C29-44EF-FB0F-97F1FCE4C297 with every hex nibble
+        n replaced by (24 - n) & 15, i.e.
+        F3A278B8-1C6F-44A9-9D89-F1979CA4C6F1 (uppercase, and the case is
+        significant: this string is hashed, not parsed as a UUID). A
+        successful answer gets
+        {"response": "authenticate", "status": "200"} and the session then
+        accepts the full vocabulary — in Limited mode included. Client-id is
+        also the app's own fallback: when a jwt answer fails, the app
+        retries the same challenge with client-id automatically.
+      jwt_response_format:
+        description: >
+          The jwt method's on-wire param-response: the literal prefix
+          "JWT:" followed by base64 of the token bytes XORed byte-wise with
+          the decoded challenge and the device ESN — token and ESN taken as
+          US-ASCII, the challenge base64-decoded, and challenge and ESN
+          repeated cyclically over the token length.
+        confidence: "medium"
+        confidence_notes: >
+          Read from the app's JWT challenge-response code but never
+          exercised against hardware: the fleet session
+          authenticated with client-id, and the ecp2_jwt.enabled flag gates
+          the jwt path off by default, so this construction is app-derived
+          only.
+      verification: "confirmed"
+    notes: >
+      Whether using a competitor-shaped client id is acceptable is a policy
+      question for a consumer of this spec, not a technical one; the
+      mechanism itself is documented here because it is how the protocol
+      works. Roku can rotate or revoke the id in a firmware update at any
+      time, so a client should treat ECP2 as an enhancement over plain ECP
+      with fallback, never the only path. Consumers may treat this block's
+      presence in a spec as the signed-session capability signal: a device
+      spec carrying `ecp2` supports the authenticated WebSocket session, and
+      one without it is plain-ECP only.
 
 http_endpoints:
   - method: "GET"
     path: "/query/device-info"
     name: "Device Info"
-    description: "XML device identity, model, user display name, serial, device-id, network type, and software version."
+    description: >
+      XML device identity, model, user display name, serial, device-id,
+      network type, and software version. Roku OS 15.0 adds
+      supports-tv-power-control and supports-audio-volume-control on
+      streaming players.
     response_body:
       content_type: "application/xml"
   - method: "GET"
     path: "/query/apps"
     name: "Installed Apps"
-    description: "XML list of installed Roku channels and launchable app IDs."
+    description: >
+      XML list of installed Roku channels and launchable app IDs. Dropped from
+      the current official ECP doc's command table but still live on-device
+      (used by python-rokuecp / Home Assistant). One <app> element per
+      channel: the id attribute is what /launch/{app_id} takes, and the
+      element text is the display name. Open while "Control by mobile apps"
+      is Permissive, but REFUSED in its middle "Limited" position — observed
+      2026-08-11 as 400 and 403 spellings of "ECP command not allowed in
+      Limited mode." (ecp_common.response_format.gating.limited_mode).
     response_body:
       content_type: "application/xml"
+      example: |
+        <apps>
+          <app id="12" subtype="ndka" type="appl" version="4.1.218">Netflix</app>
+          <app id="837" subtype="ndka" type="appl" version="1.0.80">YouTube</app>
+          <app id="551012" subtype="ndka" type="appl" version="9.0.1">Apple TV</app>
+        </apps>
   - method: "GET"
     path: "/query/active-app"
     name: "Active App"
-    description: "Current foreground app and active media context."
+    description: >
+      Current foreground app and active media context. Dropped from the
+      current official ECP doc's command table but still live on-device, and
+      confirmed open even in the "Limited" control-by-mobile-apps position
+      (observed 2026-08-11: 200 while /query/apps on the same TV refused). The <app> element matches the
+      Installed Apps shape — except on the home screen and in the
+      screensaver, where it carries no id attribute at all (the text is just
+      "Roku"): a consumer matching the current channel by id must treat a
+      missing attribute as "none of them", not as an error.
     response_body:
       content_type: "application/xml"
+      example: |
+        <active-app>
+          <app id="837" subtype="ndka" type="appl" version="1.0.80">YouTube</app>
+        </active-app>
   - method: "GET"
     path: "/query/media-player"
     name: "Media Player"
-    description: "Playback state, position, duration, and media metadata when available."
+    description: >
+      Playback state, position, duration, and media metadata when available.
+      Refused (403) in the "Limited" control-by-mobile-apps position on the
+      observed fleet, 2026-08-11.
     response_body:
       content_type: "application/xml"
   - method: "POST"
     path: "/keypress/{key}"
     name: "Keypress"
-    description: "Send a remote-control key such as Home, Back, Select, Up, Down, Left, Right, Play, Rev, or Fwd."
+    description: >
+      Press and release one remote key. The full key vocabulary, from the
+      official ECP doc: Home, Rev, Fwd, Play, Select, Left, Right, Down, Up,
+      Back, InstantReplay, Info, Backspace, Search, Enter, FindRemote on
+      every device; VolumeUp, VolumeDown, VolumeMute, PowerOn, PowerOff,
+      ChannelUp, ChannelDown, InputTuner, InputHDMI1-InputHDMI4, InputAV1 on
+      Roku TVs; and Lit_<percent-encoded char> for literal text
+      (ecp_common.request_format.escaping). The `commands` block below names
+      one invocation per key so entities have something to bind. Since Roku
+      OS 14.1 this endpoint requires Settings > System > Advanced system
+      settings > "Control by mobile apps" = Enabled.
+  - method: "POST"
+    path: "/keydown/{key}"
+    name: "Keydown"
+    description: >
+      Press and hold a key from the same vocabulary as Keypress; pair with
+      Keyup to release. What a long-press on a remote button sends. Gated by
+      "Control by mobile apps" exactly as Keypress is.
+  - method: "POST"
+    path: "/keyup/{key}"
+    name: "Keyup"
+    description: "Release a key held by Keydown. Gated like Keypress."
+  - method: "GET"
+    path: "/query/icon/{app_id}"
+    name: "App Icon"
+    description: >
+      Channel icon as a binary image for an app ID from /query/apps. Since
+      Roku OS 14.1 gated by "Control by mobile apps" (unlike the other query
+      endpoints).
+    response_body:
+      content_type: "image/png"
+  - method: "GET"
+    path: "/query/tv-channels"
+    name: "TV Channels"
+    description: >
+      Available TV tuner channels (Roku TV only). Since Roku OS 14.1 gated by
+      "Control by mobile apps".
+    response_body:
+      content_type: "application/xml"
+  - method: "GET"
+    path: "/query/tv-active-channel"
+    name: "TV Active Channel"
+    description: >
+      Currently tuned channel with signal details (Roku TV only). Since Roku
+      OS 14.1 gated by "Control by mobile apps".
+    response_body:
+      content_type: "application/xml"
   - method: "POST"
     path: "/launch/{app_id}"
     name: "Launch App"
-    description: "Launch an installed Roku app by app ID from /query/apps."
+    description: >
+      Launch an installed Roku app by app ID from /query/apps. Accepts
+      optional deep-link query parameters (contentID, mediaType).
+  - method: "POST"
+    path: "/install/{app_id}"
+    name: "Install App"
+    description: "Open the Channel Store page for an app ID."
   - method: "POST"
     path: "/search/browse?keyword={keyword}"
     name: "Search Browse"
-    description: "Open Roku search/browse UI for a keyword."
+    status: "sunset"
+    description: >
+      SUNSET: Roku removed the search ECP command as of Roku OS 12.0 (notice
+      in the official ECP doc). It worked on firmware 7.5-11.x only and is
+      gone on the observed OS 15.2.4 fleet; retained here for older firmware.
   - method: "POST"
-    path: "/input/{source}"
-    name: "Input Source"
-    description: "Switch a Roku TV input source such as HDMI1, HDMI2, AV, or tuner."
+    path: "/input?{name}={value}"
+    name: "Custom Input"
+    description: >
+      Query-string sensor/custom-input channel forwarded to the running app
+      (e.g. POST /input?acceleration.x=0.0&acceleration.y=0.0), per the
+      official ECP doc. It takes no {source} path segment and does NOT switch
+      TV inputs — input switching is POST /keypress/InputHDMI1..4,
+      InputTuner, or InputAV1.
 
+# One invocation per remote key, in the shape entities can bind: a `press`
+# role needs a command with no caller-supplied blanks (a button has nothing to
+# fill one with), so each key is its own command with the key already in the
+# path — the catalogue's one-command-per-option convention, applied to a
+# remote. Every command here is an instance of the Keypress endpoint above;
+# all of them share its OS 14.1 "Control by mobile apps" gate.
+#
+# Verification is "reported" throughout: the vocabulary is the official ECP
+# document's and every entry is exercised daily by python-rokuecp and Home
+# Assistant, but this project has not replayed each key against its own fleet.
+commands:
+  # -- Power. TV-class keys: streaming sticks and players ignore them unless
+  #    the player is controlling the TV (supports-tv-power-control in
+  #    /query/device-info, Roku OS 15). PowerOn only works from the warm
+  #    standby a TV sits in after PowerOff ("Fast TV Start" keeps it warm
+  #    longer); a TV cut off at the wall is beyond any network command.
+  press_power_on:
+    description: "Wake a Roku TV from standby."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/PowerOn"
+    action: "Keypress"
+    verification: "reported"
+  press_power_off:
+    description: "Put a Roku TV into standby."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/PowerOff"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Navigation.
+  press_back:
+    description: "Go back one screen."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Back"
+    action: "Keypress"
+    verification: "reported"
+  press_home:
+    description: "Return to the home screen. Also wakes the display from screensaver."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Home"
+    action: "Keypress"
+    verification: "reported"
+  press_up:
+    description: "D-pad up."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Up"
+    action: "Keypress"
+    verification: "reported"
+  press_down:
+    description: "D-pad down."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Down"
+    action: "Keypress"
+    verification: "reported"
+  press_left:
+    description: "D-pad left."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Left"
+    action: "Keypress"
+    verification: "reported"
+  press_right:
+    description: "D-pad right."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Right"
+    action: "Keypress"
+    verification: "reported"
+  press_select:
+    description: "OK — select the focused item."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Select"
+    action: "Keypress"
+    verification: "reported"
+  press_instant_replay:
+    description: "Jump back a few seconds in playback (the replay key)."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InstantReplay"
+    action: "Keypress"
+    verification: "reported"
+  press_info:
+    description: "The * key: options for the focused item."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Info"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Playback transport.
+  press_rev:
+    description: "Rewind; press repeatedly for faster speeds."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Rev"
+    action: "Keypress"
+    verification: "reported"
+  press_play:
+    description: "Play/pause toggle — one key serves both."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Play"
+    action: "Keypress"
+    verification: "reported"
+  press_fwd:
+    description: "Fast-forward; press repeatedly for faster speeds."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Fwd"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Volume. TV-class keys, as with power.
+  press_volume_down:
+    description: "Volume down one step (Roku TV)."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/VolumeDown"
+    action: "Keypress"
+    verification: "reported"
+  press_volume_up:
+    description: "Volume up one step (Roku TV)."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/VolumeUp"
+    action: "Keypress"
+    verification: "reported"
+  press_volume_mute:
+    description: "Mute toggle (Roku TV)."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/VolumeMute"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Live TV (Roku TV with the tuner input active).
+  press_channel_up:
+    description: "Next tuner channel (Roku TV, tuner input)."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/ChannelUp"
+    action: "Keypress"
+    verification: "reported"
+  press_channel_down:
+    description: "Previous tuner channel (Roku TV, tuner input)."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/ChannelDown"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Text entry. The on-screen keyboard's peer: ECP carries no "type this
+  #    string" command, only one Lit_ keypress per character, so a client
+  #    sends the text a keystroke at a time. Backspace is the ordinary
+  #    deletion key beside it.
+  type_char:
+    description: >
+      Type one character into the focused field — the Lit_ key form from
+      ecp_common.request_format.escaping. Any UTF-8 character rides
+      percent-encoded after the literal Lit_ prefix; the renderer does the
+      encoding, the caller passes the bare character.
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Lit_{char}"
+    action: "Keypress"
+    parameters:
+      char:
+        type: "string"
+        required: true
+        description: "One character, unencoded — 'a', ' ', 'é'."
+    verification: "reported"
+  press_backspace:
+    description: "Delete the character left of the cursor in the focused field."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Backspace"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Search and remote finding.
+  press_search:
+    description: "Open Roku search."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/Search"
+    action: "Keypress"
+    verification: "reported"
+  press_find_remote:
+    description: >
+      Make the paired remote chirp, on hardware whose remote supports being
+      found. Other devices answer 200 and do nothing.
+    transport: "http"
+    method: "POST"
+    path: "/keypress/FindRemote"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Input switching (Roku TV). These are keypress keys, not /input — that
+  #    endpoint is the sensor channel and switches nothing.
+  press_input_hdmi1:
+    description: "Switch a Roku TV to HDMI 1."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InputHDMI1"
+    action: "Keypress"
+    verification: "reported"
+  press_input_hdmi2:
+    description: "Switch a Roku TV to HDMI 2."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InputHDMI2"
+    action: "Keypress"
+    verification: "reported"
+  press_input_hdmi3:
+    description: "Switch a Roku TV to HDMI 3."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InputHDMI3"
+    action: "Keypress"
+    verification: "reported"
+  press_input_hdmi4:
+    description: "Switch a Roku TV to HDMI 4."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InputHDMI4"
+    action: "Keypress"
+    verification: "reported"
+  press_input_av1:
+    description: "Switch a Roku TV to the composite (AV) input."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InputAV1"
+    action: "Keypress"
+    verification: "reported"
+  press_input_tuner:
+    description: "Switch a Roku TV to the antenna/tuner input."
+    transport: "http"
+    method: "POST"
+    path: "/keypress/InputTuner"
+    action: "Keypress"
+    verification: "reported"
+
+  # -- Channels. The one command here that takes a caller value: which
+  #    channel, by the id the Installed Apps query returned.
+  launch_app:
+    description: >
+      Launch an installed channel by app id. Ids come from the Installed
+      Apps query; the Channel entity below joins the two. Launching is NOT
+      gated by "Control by mobile apps" on the observed fleet — the gate
+      lists keypress/keydown/keyup, icon and the tv-channel queries.
+    transport: "http"
+    method: "POST"
+    path: "/launch/{app_id}"
+    action: "Launch App"
+    parameters:
+      app_id:
+        type: "string"
+        required: true
+        description: >
+          The id attribute of an <app> element from /query/apps, e.g. "12"
+          for Netflix. Numeric today, but the doc calls it an id, not a
+          number — treat it as an opaque string.
+    verification: "reported"
+
+# The remote, as controls. Declaration order is layout order — power, then
+# navigation, then transport, then volume, live TV, and inputs — which is the
+# order the buttons sit on Roku's own remotes and in the official app.
+#
+# Buttons are deliberately unscoped by variant even though half the keys are
+# TV-class: every observed device is a Roku TV, all Roku devices answer the
+# same roku:ecp search target (so SSDP cannot tell a TV from a stick), and a
+# player sent a TV key answers 200 and ignores it — a harmless no-op, where
+# hiding the keys on an unidentified TV would cost real controls. A consumer
+# that later learns is-tv from /query/device-info may hide the TV groups on
+# players; the notes on each say which those are.
 entities:
+  # The stateful Power control (spec-evolution P13): the same commands the two
+  # buttons below send, bound as roles a bulk operation can resolve without
+  # matching on names. No state binding — ECP reports no power reading
+  # (device-info's supports-tv-power-control says the player may control a
+  # TV's power, not what state the panel is in).
+  - platform: "switch"
+    name: "Power"
+    key: "power"
+    icon: "mdi:power"
+    commands:
+      turn_on: "press_power_on"
+      turn_off: "press_power_off"
+    notes: >
+      TV-class keys. turn_off is discrete and safe to send blind; turn_on
+      works only from the warm standby PowerOff leaves behind ("Fast TV
+      Start" keeps it warm) — a cold set needs the physical remote. No power
+      state is readable over ECP.
+  - platform: "button"
+    name: "Power On"
+    key: "power_on"
+    icon: "mdi:power"
+    commands:
+      press: "press_power_on"
+    notes: "TV-class key; see commands.press_power_on for the standby caveat."
+  - platform: "button"
+    name: "Power Off"
+    key: "power_off"
+    icon: "mdi:power-off"
+    commands:
+      press: "press_power_off"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "Back"
+    key: "back"
+    icon: "mdi:arrow-u-left-top"
+    commands:
+      press: "press_back"
+  - platform: "button"
+    name: "Home"
+    key: "home"
+    icon: "mdi:home"
+    commands:
+      press: "press_home"
+  - platform: "button"
+    name: "Up"
+    key: "up"
+    icon: "mdi:chevron-up"
+    commands:
+      press: "press_up"
+  - platform: "button"
+    name: "Left"
+    key: "left"
+    icon: "mdi:chevron-left"
+    commands:
+      press: "press_left"
+  - platform: "button"
+    name: "OK"
+    key: "ok"
+    commands:
+      press: "press_select"
+  - platform: "button"
+    name: "Right"
+    key: "right"
+    icon: "mdi:chevron-right"
+    commands:
+      press: "press_right"
+  - platform: "button"
+    name: "Down"
+    key: "down"
+    icon: "mdi:chevron-down"
+    commands:
+      press: "press_down"
+  - platform: "button"
+    name: "Replay"
+    key: "replay"
+    icon: "mdi:replay"
+    commands:
+      press: "press_instant_replay"
+  - platform: "button"
+    name: "Options"
+    key: "options"
+    icon: "mdi:asterisk"
+    commands:
+      press: "press_info"
+    notes: "The * key. Named Options because that is what it does; Info is the wire spelling."
+  - platform: "button"
+    name: "Rewind"
+    key: "rewind"
+    icon: "mdi:rewind"
+    commands:
+      press: "press_rev"
+  - platform: "button"
+    name: "Play/Pause"
+    key: "play_pause"
+    icon: "mdi:play-pause"
+    commands:
+      press: "press_play"
+  - platform: "button"
+    name: "Fast Forward"
+    key: "fast_forward"
+    icon: "mdi:fast-forward"
+    commands:
+      press: "press_fwd"
+  - platform: "button"
+    name: "Volume Down"
+    key: "volume_down"
+    icon: "mdi:volume-minus"
+    commands:
+      press: "press_volume_down"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "Mute"
+    key: "mute"
+    icon: "mdi:volume-mute"
+    commands:
+      press: "press_volume_mute"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "Volume Up"
+    key: "volume_up"
+    icon: "mdi:volume-plus"
+    commands:
+      press: "press_volume_up"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "Channel Up"
+    key: "channel_up"
+    icon: "mdi:chevron-double-up"
+    commands:
+      press: "press_channel_up"
+    notes: "TV-class key; meaningful on the tuner input."
+  - platform: "button"
+    name: "Channel Down"
+    key: "channel_down"
+    icon: "mdi:chevron-double-down"
+    commands:
+      press: "press_channel_down"
+    notes: "TV-class key; meaningful on the tuner input."
+  - platform: "button"
+    name: "Search"
+    key: "search"
+    icon: "mdi:magnify"
+    commands:
+      press: "press_search"
+  - platform: "button"
+    name: "Find Remote"
+    key: "find_remote"
+    icon: "mdi:remote"
+    commands:
+      press: "press_find_remote"
+  - platform: "button"
+    name: "HDMI 1"
+    key: "input_hdmi1"
+    icon: "mdi:hdmi-port"
+    commands:
+      press: "press_input_hdmi1"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "HDMI 2"
+    key: "input_hdmi2"
+    icon: "mdi:hdmi-port"
+    commands:
+      press: "press_input_hdmi2"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "HDMI 3"
+    key: "input_hdmi3"
+    icon: "mdi:hdmi-port"
+    commands:
+      press: "press_input_hdmi3"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "HDMI 4"
+    key: "input_hdmi4"
+    icon: "mdi:hdmi-port"
+    commands:
+      press: "press_input_hdmi4"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "AV"
+    key: "input_av"
+    icon: "mdi:video-input-component"
+    commands:
+      press: "press_input_av1"
+    notes: "TV-class key."
+  - platform: "button"
+    name: "Antenna"
+    key: "input_tuner"
+    icon: "mdi:antenna"
+    commands:
+      press: "press_input_tuner"
+    notes: "TV-class key."
+
+  # The on-screen keyboard's peer: a text field whose every keystroke is one
+  # Lit_ keypress against whatever field is focused on the TV (search boxes,
+  # login forms). Backspace rides along as the deletion key; the remote's OK
+  # is the submit, exactly as on the physical remote.
+  - platform: "text"
+    name: "Keyboard"
+    key: "keyboard"
+    icon: "mdi:keyboard"
+    commands:
+      submit: "type_char"
+      press: "press_backspace"
+    notes: >
+      Types into whatever field has focus — the entity cannot know which,
+      and neither can the device tell it. Gated by "Control by mobile apps"
+      like every keypress.
+
+  # The channel picker: a select whose options are whatever the device says
+  # it has installed, not a table this file could ever keep current. The two
+  # sources use the same tiny XML contract — every element with the item's
+  # local name is one entry, the named attribute is the raw value, the
+  # element text is the label — and both queries stay readable when the
+  # keypress gate is closed, so the list loads even on a TV that refuses
+  # control. Selecting an option IS launching it; there is no set-without-
+  # switch semantics here.
+  - platform: "select"
+    name: "Channel"
+    icon: "mdi:apps"
+    options_source:
+      command: "Installed Apps"
+      item: "app"
+      value: "id"
+    state_source:
+      command: "Active App"
+      item: "app"
+      value: "id"
+    commands:
+      select_option: "launch_app"
+    notes: >
+      Roku's own UI calls these channels, so the entity does too. On the home
+      screen the Active App element has no id attribute — the current
+      selection is then simply none of the options, which is the honest
+      answer. Launching a channel that is already foreground restarts or
+      resumes it, per the device.
+
+  # State surfaces, for a consumer that can read XML. Not bound to controls
+  # yet: the topic alone identifies the reading, per the state_topic contract.
   - platform: "sensor"
     name: "Active App"
     state_topic: "/query/active-app"
   - platform: "sensor"
     name: "Media Player"
     state_topic: "/query/media-player"
-  - platform: "select"
-    name: "Input Source"
-    commands:
-      select_option: "/input/{source}"
 

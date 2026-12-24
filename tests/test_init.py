@@ -268,14 +268,17 @@ async def test_async_setup_entry_resolves_historical_spec_alias(hass, monkeypatc
     assert manager_args[0][3] == canonical_name
 
 
-def test_hue_light_command_names_resolve_to_http_endpoints() -> None:
+def test_declared_http_commands_resolve_to_endpoints() -> None:
     from custom_components.liberated_bread.spec.loader import load_specs
     from custom_components.liberated_bread.wifi.manager import LiberatedBreadWifiManager
 
-    spec = load_specs()["Philips Hue Bridge"]
+    specs = load_specs()
     manager = object.__new__(LiberatedBreadWifiManager)
-    manager.spec = spec
-    light = next(entity for entity in spec.entities if entity.platform == "light")
+    manager.spec = specs["Roku External Control Protocol"]
+    endpoint = manager._endpoint_for_command("press_power_off")
+    assert (endpoint.method, endpoint.path) == ("POST", "/keypress/PowerOff")
 
-    for command in light.commands.values():
-        assert manager._endpoint_for_command(command) is not None
+    # Hue needs a paired username in the path, which setup does not collect.
+    manager.spec = specs["Philips Hue Bridge"]
+    with pytest.raises(ValueError, match="not supported yet"):
+        manager._endpoint_for_command("light_turn_on")

@@ -786,6 +786,7 @@ services:
             length: 1
             name: "flags"
             type: "uint8"
+            role: "framing"
           - offset: 1
             length: 2
             name: "power_state"

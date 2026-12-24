@@ -286,6 +286,7 @@ services:
             endianness: "little"
             scale: 0.01
             unit: "%"
+            no_reading: {values: {0: "not fitted"}}
             notes: >
               Reads 0 on units without a humidity sensor (IBS-TH2/P01B);
               report only when non-zero.

@@ -227,6 +227,7 @@ services:
             length: 6
             name: "system_id_bytes"
             type: "bytes"
+            role: "identity"
             notes: "Six address-derived bytes; display only, never publish an owner's value as an example."
   - uuid: "0000180f-0000-1000-8000-00805f9b34fb"
     name: "Battery (generation-dependent)"

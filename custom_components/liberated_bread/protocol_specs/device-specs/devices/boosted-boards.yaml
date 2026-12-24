@@ -392,6 +392,7 @@ services:
             length: 1
             name: "vehicle_model"
             type: "uint8"
+            role: "identity"
             values:
               0: "unknown"
               1: "Dual"
@@ -551,9 +552,9 @@ services:
         properties: ["read"]
         notes: "Motor-driver firmware version, three bytes printed by the app as byte0.byte1.byte2. Grouped by the app with the scooter characteristics; read wherever present."
         format:
-          - {offset: 0, length: 1, name: "fw_major", type: "uint8"}
-          - {offset: 1, length: 1, name: "fw_minor", type: "uint8"}
-          - {offset: 2, length: 1, name: "fw_patch", type: "uint8"}
+          - {offset: 0, length: 1, name: "fw_major", type: "uint8", role: "identity"}
+          - {offset: 1, length: 1, name: "fw_minor", type: "uint8", role: "identity"}
+          - {offset: 2, length: 1, name: "fw_patch", type: "uint8", role: "identity"}
       - uuid: "58856524-0065-11e6-8d22-5e5517507c66"
         name: "serial_command"
         properties: ["read", "write", "notify"]
@@ -641,9 +642,9 @@ services:
         properties: ["read"]
         notes: "Battery firmware version, three bytes printed by the app as byte0.byte1.byte2 (e.g. 2.5.1, the last extended-range release per the community)."
         format:
-          - {offset: 0, length: 1, name: "fw_major", type: "uint8"}
-          - {offset: 1, length: 1, name: "fw_minor", type: "uint8"}
-          - {offset: 2, length: 1, name: "fw_patch", type: "uint8"}
+          - {offset: 0, length: 1, name: "fw_major", type: "uint8", role: "identity"}
+          - {offset: 1, length: 1, name: "fw_minor", type: "uint8", role: "identity"}
+          - {offset: 2, length: 1, name: "fw_patch", type: "uint8", role: "identity"}
 
   - uuid: "ea32b817-d410-42e2-848a-1218201468fc"
     name: "Boosted lights service"

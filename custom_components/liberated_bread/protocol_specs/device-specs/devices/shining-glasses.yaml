@@ -17,7 +17,8 @@ device:
     AES-128-ECB encryption via native libAES.so with a fixed default key —
     the 16-byte key 32672f7974ad43451d9c6c894a0e8764 was recovered verbatim
     from the vendor APK's libAES.so (arm64 .data, file offset 0x3008) and
-    matches the published family key (same cdbwsoft codebase as Magic Display).
+    is the Shining Mask's published key, byte for byte. Magic Display (same
+    cdbwsoft codebase) uses a DIFFERENT key, 34522a5b7a6e492c08090a9d8d2a23f8.
     Discovery: the vendor app matches manufacturer advertising data
     {0x54, 0x52, 0x00, 0x41} ("TR" + 0x0041), not the service UUID.
     Fixed 36x12 grid (SL-012 manual: 432 lamp beads; hardware captures show

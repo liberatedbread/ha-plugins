@@ -563,6 +563,7 @@ entities:
   # binding to it would promise a reading it never sends.
   - platform: "switch"
     name: "Display Power"
+    key: "power"
     commands:
       turn_on: "power_on"
       turn_off: "power_off"

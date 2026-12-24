@@ -23,7 +23,7 @@ from ..const import (
     DOMAIN,
 )
 from ..spec.models import DeviceSpec, EntityDef, HttpEndpoint
-from .http_client import LiberatedBreadHttpClient
+from .http_client import CommandRefusedError, LiberatedBreadHttpClient
 from .identity import identity_matches
 from .soap_client import SoapClient
 
@@ -231,6 +231,10 @@ class LiberatedBreadWifiManager:
         """
         try:
             return await action()
+        except CommandRefusedError:
+            # It is reachable and at the right address; looking again won't help.
+            self._mark_success()
+            raise
         except Exception as err:
             if not self._can_attempt_rediscovery():
                 self._mark_failure(err)
@@ -320,7 +324,19 @@ class LiberatedBreadWifiManager:
         for endpoint in self.spec.http_endpoints:
             if endpoint.name == command or endpoint.path == command:
                 return endpoint
-        return None
+        declared = (self.spec.extensions.get("commands") or {}).get(command)
+        if not isinstance(declared, dict):
+            return None
+        path = str(declared.get("path") or "")
+        if (
+            declared.get("transport") != "http"
+            or not path
+            or "{" in path
+            or declared.get("arguments")
+        ):
+            # Guessing at the missing parts would send the device nonsense.
+            raise ValueError(f"command {command} is not supported yet")
+        return HttpEndpoint(method=str(declared.get("method", "POST")), path=path, name=command)
 
     def _entity_for_command(self, command: str) -> EntityDef | None:
         for entity in self.spec.entities:

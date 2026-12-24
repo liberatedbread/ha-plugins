@@ -240,6 +240,9 @@ class FormatField:
     value_offset: float | None = None
     endianness: str = "little"
     mask: int | None = None
+    # Raw numbers, and raw bits, that mean "no reading" rather than a value.
+    no_reading_values: frozenset[int] = frozenset()
+    no_reading_bits: int = 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
@@ -260,6 +263,10 @@ class FormatField:
         if endianness not in {"little", "big"}:
             raise ValueError(f"unsupported endianness: {endianness}")
         mask = data.get("mask")
+        no_reading = data.get("no_reading") or {}
+        no_reading_bits = 0
+        for bits in no_reading.get("bits") or {}:
+            no_reading_bits |= int(str(bits), 0)
         return cls(
             offset=offset,
             length=length,
@@ -272,6 +279,10 @@ class FormatField:
             ),
             endianness=endianness,
             mask=int(mask, 0) if isinstance(mask, str) else int(mask) if mask is not None else None,
+            no_reading_values=frozenset(
+                int(str(value), 0) for value in no_reading.get("values") or {}
+            ),
+            no_reading_bits=no_reading_bits,
         )
 
 

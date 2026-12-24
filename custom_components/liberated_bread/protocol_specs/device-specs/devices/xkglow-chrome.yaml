@@ -220,6 +220,7 @@ services:
             length: 1
             name: "controller_type"
             type: "uint8"
+            role: "identity"
           - offset: 1
             length: 1
             name: "total_zones"
@@ -228,6 +229,7 @@ services:
             length: 1
             name: "firmware_revision"
             type: "uint8"
+            role: "identity"
 
       - uuid: "458a7133-0009-4e37-a4a4-5d8492586977"
         name: "Zone Command"

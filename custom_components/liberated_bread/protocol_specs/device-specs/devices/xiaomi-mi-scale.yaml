@@ -92,33 +92,37 @@ device:
     advertisement Service Data parsing) are MEDIUM confidence.
 
   identification:
-    service_uuids:
-      - "0000181d-0000-1000-8000-00805f9b34fb"
-      - "0000181b-0000-1000-8000-00805f9b34fb"
-    local_name_prefix: "MI"
+    local_name_prefixes: ["MIBCS", "MIBFS", "MI_SCALE"]
+    local_names: ["MI SCALE2"]
     notes: >
-      Service UUID 0x181D is present on v1 only; v2 (MIBCS) exposes 0x181B
-      instead, so filtering on 0x181D misses v2 scales. Discover by
-      advertised name — MIBCS, MIBFS, MI_SCALE — as openScale does.
+      Discover by advertised name, as openScale's Mi Scale handler does:
+      names starting MIBCS, MIBFS or MI_SCALE, or exactly "MI SCALE2" (the
+      weight-only Mi Smart Scale 2 uses the same naming family as v2). The
+      SIG Weight Scale (0x181D, v1) and Body Composition (0x181B, v2)
+      services are declared under services but are not identity: they are
+      Bluetooth-standard and advertised by many unrelated scales, so a
+      service-only match would claim them. A bare "MI" prefix is likewise
+      too broad. After a name match, the vendor service
+      00001530-0000-3512-2118-0009af100700 in the GATT table (v2) or the
+      0x181D/0x181B layout tells the generations apart.
 
   discovery:
     methods:
       - type: "ble_scan"
         ble:
           local_name:
-            match: "prefix"
-            value: "MI"
-          service_uuids:
-            - "0000181d-0000-1000-8000-00805f9b34fb"
-            - "0000181b-0000-1000-8000-00805f9b34fb"
+            match: "regex"
+            value: "^(?:MIBCS|MIBFS|MI_SCALE|MI SCALE2$)"
           notes: >
-            Name-based discovery is primary (MIBCS / MIBFS / MI_SCALE
-            prefixes): 0x181D appears only on v1, while v2 advertises 0x181B
-            and also broadcasts weight/impedance in advertisement Service
-            Data (AD type 0x16), which can be read passively without
-            connecting. Zepp Life's advertisement parser handles 0x181B
-            and 0xFEE0 Service Data for v2 and 0x181D Service Data as
-            v1 10-byte weight frames, so passive reading covers v1 too.
+            Name-only matcher, mirroring openScale: prefixes MIBCS, MIBFS and
+            MI_SCALE, or exactly MI SCALE2. 0x181D appears only on v1 and v2
+            advertises 0x181B, but both are SIG services shared with other
+            scales and are deliberately not matchers here. v2 also
+            broadcasts weight/impedance in advertisement Service Data (AD
+            type 0x16), readable passively once the name has matched. Zepp
+            Life's advertisement parser handles 0x181B and 0xFEE0 Service
+            Data for v2 and 0x181D Service Data as v1 10-byte weight frames,
+            so passive reading covers v1 too.
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -135,9 +139,10 @@ device:
       - type: "ble_direct"
         verified: false
         description: >
-          Scan for 0x181D (v1) or 0x181B Body Composition (v2), connect and
-          subscribe for weight/body-composition notifications. The service
-          UUIDs are generation alternatives, not a requirement to see both.
+          Scan by name (MIBCS, MIBFS, MI_SCALE*, MI SCALE2), connect, and
+          subscribe on 0x181D (v1) or 0x181B Body Composition (v2) for
+          weight/body-composition notifications. The two services are
+          generation alternatives, not a requirement to see both.
           No pairing is required for basic reading.
         ble:
           pairing_required: false
@@ -251,6 +256,7 @@ services:
             length: 1
             name: "control"
             type: "uint8"
+            role: "framing"
             notes: >
               Bit field, not a code: bit 0 = pounds, bit 4 = jin (catty),
               bit 5 = stabilised, bit 7 = weight removed. The two unit bits
@@ -260,6 +266,7 @@ services:
             name: "unit_flags"
             type: "uint8"
             mask: 0x11
+            role: "framing"
             values:
               0: "kg"
               1: "lb"
@@ -283,6 +290,7 @@ services:
               lb: 0.01
               jin: 0.01
             device_class: "weight"
+            no_reading: {values: {65520: "overload"}}
             notes: >
               The scale reports in whichever unit it is set to, and changing
               the unit changes the resolution too: kilograms at raw / 200,
@@ -293,26 +301,32 @@ services:
             length: 2
             name: "year"
             type: "uint16"
+            role: "timestamp"
           - offset: 5
             length: 1
             name: "month"
             type: "uint8"
+            role: "timestamp"
           - offset: 6
             length: 1
             name: "day"
             type: "uint8"
+            role: "timestamp"
           - offset: 7
             length: 1
             name: "hour"
             type: "uint8"
+            role: "timestamp"
           - offset: 8
             length: 1
             name: "minute"
             type: "uint8"
+            role: "timestamp"
           - offset: 9
             length: 1
             name: "second"
             type: "uint8"
+            role: "timestamp"
 
       - uuid: "00002a2f-0000-3512-2118-0009af100700"
         name: "History"
@@ -403,11 +417,13 @@ services:
             length: 1
             name: "control_0"
             type: "uint8"
+            role: "framing"
             notes: "Bit 0 = pounds."
           - offset: 1
             length: 1
             name: "control_1"
             type: "uint8"
+            role: "framing"
             notes: >
               Bit 1 = impedance present, bit 5 = stabilised, bit 6 = jin
               (catty), bit 7 = weight removed.
@@ -417,6 +433,7 @@ services:
             type: "uint16"
             endianness: "little"
             mask: 0x4001
+            role: "framing"
             values:
               0: "kg"
               1: "lb"
@@ -429,26 +446,32 @@ services:
             length: 2
             name: "year"
             type: "uint16"
+            role: "timestamp"
           - offset: 4
             length: 1
             name: "month"
             type: "uint8"
+            role: "timestamp"
           - offset: 5
             length: 1
             name: "day"
             type: "uint8"
+            role: "timestamp"
           - offset: 6
             length: 1
             name: "hour"
             type: "uint8"
+            role: "timestamp"
           - offset: 7
             length: 1
             name: "minute"
             type: "uint8"
+            role: "timestamp"
           - offset: 8
             length: 1
             name: "second"
             type: "uint8"
+            role: "timestamp"
           - offset: 9
             length: 2
             name: "impedance"
@@ -476,6 +499,7 @@ services:
               lb: 0.01
               jin: 0.01
             device_class: "weight"
+            no_reading: {values: {65520: "overload"}}
             notes: >
               Kilograms at raw / 200 when neither unit bit is set; pounds at
               raw / 100 when control_0 bit 0 is set; jin at raw / 100 when

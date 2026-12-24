@@ -340,6 +340,7 @@ features: []
 entities:
   - platform: "switch"
     name: "Plug Outlet"
+    device_class: "outlet"
     features: ["on_off"]
     commands:
       turn_on: "turn_on"

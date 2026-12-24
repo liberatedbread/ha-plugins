@@ -36,7 +36,8 @@ device:
     Thus 81 c4 means a 196-byte value, not a magic constant. Normal app
     writes start around 180 bytes, with larger MTU-dependent paths; resource
     data is normally split at 960 bytes with a 997-byte TLV limit and a
-    big-endian u16 resource chunk count.
+    little-endian u16 resource chunk count (hardware-measured; earlier
+    source reading said big-endian).
 
     Live validation on one unit established little-endian 64x64 panel
     dimensions, the 20-byte device-information query, brightness values 6 and
@@ -312,7 +313,10 @@ protocol_details:
     resource_framing:
       normal_resource_chunk_bytes: 960
       max_tlv_bytes: 997
-      resource_chunk_count: "big-endian uint16"
+      # Measured 2026-11-08 on a YS<serial> (firmware V2.8.8#V01, 64x64): a
+      # four-chunk upload was accepted and shown with the count sent as
+      # `04 00`. This read "big-endian uint16" before that measurement.
+      resource_chunk_count: "little-endian uint16"
       transport_initial_write_bytes: 180
       note: "Logical resource chunks are not GATT writes; larger MTU-dependent paths exist."
   brightness_write:

@@ -155,7 +155,7 @@ services:
           status = word & 0x0f. Percentage is byte 3. Require the complete
           block and expected type before applying protocol_details decoding.
         format:
-          - {offset: 0, length: 1, name: "packet_type", type: "uint8", notes: "0xf5 after decryption; ignore other packet types for this read-only profile."}
+          - {offset: 0, length: 1, name: "packet_type", type: "uint8", role: "framing", notes: "0xf5 after decryption; ignore other packet types for this read-only profile."}
           - {offset: 1, length: 2, name: "voltage", type: "uint16", endianness: "big", mask: 0xfff0, scale: 0.01, unit: "V", device_class: "voltage", notes: "Upper 12 bits. The mask shifts them down four places before scale, so 0x5080 becomes 1288 x 0.01 = 12.88 V. Status is a separate low-nibble field."}
           - {offset: 2, length: 1, name: "status", type: "uint8", mask: 0x0f, values: {0: "Critical", 1: "Low", 2: "Normal", 4: "Charging", 8: "Floating"}, notes: "Other values are unknown. The reference charging flag is status >= 4, not a complete state model."}
           - {offset: 3, length: 1, name: "battery_percent", type: "uint8", unit: "%", device_class: "battery", notes: "Accept 0-100; other values are invalid."}

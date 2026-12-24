@@ -31,6 +31,10 @@ _UNSUPPORTED_PROTOCOLS = frozenset({"uart", "can", "obd2"})
 _OVERRIDES: dict | None = None
 
 SPEC_ALIASES = {
+    "openScale-documented BLE Body Scales (Beurer/Sanitas, Medisana BS444, Trisa)": (
+        "openScale-documented BLE Body Scales "
+        "(Beurer/Sanitas, Medisana BS430/BS440/BS444, Trisa)"
+    ),
     "BLE Fingertip Pulse Oximeter (SP001 / BerryMed)": (
         'BLE Fingertip Pulse Oximeter (SP001 / "F7")'
     ),

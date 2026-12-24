@@ -1,9 +1,12 @@
 # Triumph Tiger 900 — Device Specification
 # Status: In Progress — the service interval reset message and most of the surrounding
 #         diagnostic surface were recovered by static analysis of TigerTool V3.51
-#         (freeware, SHA-256 3c7270ef1bf0ab1f70920dc60baf48883907079fbeecc620e77eb08cd07b3d79)
-#         and independently confirmed by decompiling TuneECU 23
-#         (SHA-256 f724294669a3bc008d81dbb590a8c0bfa1b4ac4a223d524e040c85bc885408eb).
+#         (freeware, SHA-256 3c7270ef1bf0ab1f70920dc60baf48883907079fbeecc620e77eb08cd07b3d79
+#         — UNREPRODUCIBLE: the original is a login-gated tiger800.co.uk forum
+#         attachment; the login-free moto17 repack's contents match the protocol
+#         strings described here but its hashes differ, inner TigerTool.exe
+#         43b372a5..., so treat the cited hash as unverified)
+#         and independently confirmed by static analysis of the TuneECU tool.
 #         Two unrelated codebases build the same command with the same scaling.
 #         Derived from tool binaries, NOT yet reproduced on a bike, so these carry
 #         `verification: reported` rather than `confirmed`.
@@ -14,7 +17,10 @@ device:
   name: "Triumph Tiger 900"
   manufacturer: "Triumph Motorcycles Ltd."
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "obd2"
+  category: "vehicle"
   notes: >
     The Tiger 900's spanner/wrench service reminder cannot be cleared from the bike's own
     controls; it needs a dealer or a paid third-party tool (TuneECU, TigerTool, DealerTool,
@@ -25,8 +31,12 @@ device:
     question this spec exists to close.
 
     The reminder has two independent components. The service-due DISTANCE is reset over
-    the diagnostic connector. The service-due DATE, on calendar-equipped models, is reset
-    from the bike's own instrument menu and is explicitly not touched by TigerTool. Both
+    the diagnostic connector. The service-due DATE, on calendar-equipped models, can also
+    be reset from the bike's own instrument menu — and current TigerTool writes it too
+    (the V3.51 changelog lists "Fixed service date reset bug", and the exe carries the
+    5C/DC command pair plus "Service Date Reset - Success/Timeout/Failed" strings,
+    matching reset_service_date below). An earlier note here that the date is explicitly
+    not touched by TigerTool was stale. Both
     the odometer and the service values are stored in the instrument cluster in kilometres,
     which is why the owning ECU still has to be established.
 
@@ -57,10 +67,19 @@ device:
       identification:
         connector: "iso-19689"
       notes: >
-        Treat as a separate target. TigerTool does not connect to Gen 2 bikes because
-        Triumph relocated ECU data, and HealTech's Maintenance Mate did not initially
-        support MY2024 — so the 2020–2023 findings must not be assumed to carry over.
+        Treat as a separate target. Gen 2 swaps the connector for a red 6-pin
+        Euro 5 (ISO 19689) diagnostic connector. TigerTool does not connect to
+        MY2024 bikes and HealTech's Maintenance Mate MM-T03 fails on them as
+        well (an MM-T04 successor was promised); TuneECU is reported to work,
+        and DealerTool is reported to work on MY2024+ Gen 2 (forum report,
+        May 2025) — so the 2020–2023 findings must not be assumed to carry over.
 
+  discovery:
+    none: >
+      Nothing to discover: the ECU is reached through the vehicle's J1962
+      connector. The adapter plugged into it is the discoverable part
+      (obd2-bluetooth-adapter.yaml); this spec starts once a session is
+      already open.
   setup:
     required: false
     confidence: "high"
@@ -111,14 +130,41 @@ device:
         Access control is physical: whoever can reach the connector can talk to
         the vehicle. Some functions are additionally gated by a security-access
         seed/key exchange — see the request definitions.
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+    notes: >
+      Physical access to the connector is the authorisation for the surface
+      this spec exists for: the cluster service-interval reset on 0x701 is a
+      bare two-byte frame with no diagnostic session and no security access in
+      front of it, in both TigerTool and TuneECU, and the cluster reads, the
+      engine ECU's UDS DTC reads and clear, and the ABS K-line requests are
+      recorded with no key step in front of them. What IS gated: on the engine ECU, UDS
+      SecurityAccess level 3/4 (27 03 seed, 27 04 key) precedes the
+      throttle-balance reads, and the K-line engine/ABS stack lists a seed/key
+      of its own whose use is not mapped to a function; the key derivation for either is not documented here, so a
+      client built from this spec cannot pass those gates. The immobiliser
+      stack's access request (02 18 E2 31 02) is a fixed frame rather than a
+      seed/key exchange as recorded. Nothing persists on the bike about which
+      tool connected; adapter Bluetooth pairing is the adapter's business
+      (obd2-bluetooth-adapter.yaml).
 
 obd:
   role: "vehicle"
 
   connector:
     standard: "sae-j1962"
-    location: "under the pillion seat"
+    location: "under the rider's (front) seat, in the toolkit tray — the pillion seat comes off only as a prerequisite (handbook pp. 16/157/160)"
     model_years: "2020–2023 (MY2024+ Gen 2 bikes use the 6-pin ISO 19689 connector and are NOT covered by these findings)"
+    notes: >
+      Second CAN tap on 2020–2023 bikes: the white 4-pin JWPF Bluetooth-module
+      connector also exposes the CAN bus (HEX ezCAN's recommended hookup). On
+      Euro 5 models the Bluetooth module is integrated into the instrument
+      cluster and only the red 6-pin connector remains.
     pins:
       - pin: 6
         signal: "CAN-H"
@@ -152,7 +198,10 @@ obd:
       and flow
       control are OFF — frames are raw and short, first byte is an opcode, and
       there is no
-      ISO-TP layer at all on this stack.
+      ISO-TP layer at all on this stack. TigerTool additionally sets an
+      undocumented listen filter, AT CRA569 (11-bit 0x569), alongside the
+      documented 0x600/0x602/0x704 filters — an extra broadcast/listen channel
+      whose payload is not decoded here.
 
   adapter_requirements:
     - "Raw frame transmit (ATCAF0) and arbitrary headers/filters (ATSH/ATCRA) are mandatory — this is not legislated OBD-II."
@@ -184,6 +233,14 @@ obd:
       notes: >
         29-bit addressing, target 0xD5, source (tester) 0xF1. Functional broadcast is
         0x18DB33F1. A second ECU answers on 0x18DAF1D6 (address 0xD6) during tune checks.
+
+        TuneECU's full init for this stack, which an implementer
+        needs verbatim to receive multiframe UDS responses: ATE0, ATL0, ATS0, ATCAF0,
+        ATPB0101, ATSPB, ATSH18DAD5F1, then the flow-control setup ATFCSH18DAD5F1,
+        ATFCSD300008 (BS=0, STmin=8), ATFCSM1, then the receive filter ATCM1FFFFF00,
+        ATCF18DAF1D5, ATH1. Without the ATFCSH/ATFCSD/ATFCSM client flow control the
+        adapter never answers the ECU's first frame and multiframe replies are lost.
+        The 29-bit stacks additionally set ATCP18 (CAN priority byte 0x18).
     - name: "Engine + ABS ECU — K-line (KWP2000)"
       owns:
         - "ECU ping / keepalive"
@@ -219,6 +276,10 @@ obd:
         - "TPMS sensor IDs"
         - "live TPMS data (broadcast on 0x600)"
       verification: "reported"
+      notes: >
+        TuneECU's ELM init for this stack: ATE0, ATL0, ATS0, ATH1, ATAT0 (adaptive
+        timing off), ATSTFF (maximum timeout), ATTP6, ATCAF0, ATCFC0, ATCRA602,
+        ATSH604 — raw frames, ISO-TP off, same style as the cluster stack.
 
   requests:
     # ---- The service interval reset ----
@@ -238,6 +299,10 @@ obd:
         bit 7 set); a reply beginning 00 is the no-data/error case. No diagnostic session and
         no security access precede it. TuneECU builds the identical string:
         (units == km ? "33" : "34") + %02x(distance / 100).
+        Reset reliability is model-dependent: a June 2024 field report has TigerTool V3.51
+        reading ECU/ABS/DTCs but failing the service-interval reset on a Tiger/660-series
+        bike (author acknowledged, fix planned); the Tiger 900 remains the core supported
+        target.
     - name: "reset_service_interval_miles"
       description: "Reset the service interval, distance in miles. Value byte is miles/100 (6000 mi = 60 = 0x3C)."
       command_class: "advanced"
@@ -471,6 +536,12 @@ obd:
       expected_response: "0B ??"
       writes: false
       verification: "reported"
+      notes: >
+        DISPUTED between the two tools: this entry records the request as 00 with a
+        0B ?? reply, but TuneECU's immobiliser init sequence ends by transmitting
+        0B00 on CAN 0x604 — i.e. TuneECU sends the two-byte
+        0B00 rather than a bare 00. One of the two readings misattributes request
+        and reply; neither has been run against a bike.
     - name: "immobiliser_access"
       description: "Immobiliser access request issued before DTC and TPMS operations."
       command_class: "advanced"
@@ -589,3 +660,37 @@ obd:
       name: "Throttle balance MAP sensor (bank 1)"
       type: "bytes"
       verification: "reported"
+
+helpful_urls:
+  - title: "TuneECU"
+    url: "https://tuneecu.fr/"
+    description: >-
+      One of the paid third-party tools covering this bike. Its full init sequence for this stack,
+      and the UDS session only it reaches, are documented in this spec.
+  - title: "DealerTool"
+    url: "https://www.dealertool.com/"
+    description: "Another third-party diagnostic tool, reported to work on MY2024+ Gen 2 bikes."
+  - title: "TriumphRat: 2024 OBD service reset with HealTech"
+    url: "https://www.triumphrat.net/threads/tiger-900-2024-obd-reset-maintenance-by-healtech.1010313/"
+    description: >-
+      Owner-forum thread on resetting the service reminder; the community evidence behind this
+      spec's MY2024 notes.
+  - title: "TriumphRat: TigerTool by BMDiag"
+    url: "https://www.triumphrat.net/threads/tigertool-by-bmdiag.1020203/"
+    description: >-
+      Owner-forum thread on TigerTool, the tool this spec's reset frames were recovered from.
+  - title: "HealTech Maintenance Mate"
+    url: "https://www.healtech-electronics.com/products/mm/"
+    description: >-
+      Vendor page for the MM-T0x adapters; the MM-T03 is the one this spec notes as failing on
+      MY2024 bikes.
+  - title: "HEX ezCAN: Tiger 900 installation guide"
+    url: "https://hexezcan.com/ezcan-tagus-for-triumph-tiger-900-installation-guide/"
+    description: >-
+      Installation guide showing the connector that also exposes the CAN bus; the recommended hookup
+      this spec cites.
+  - title: "Triumph Tiger 900 owner's handbook"
+    url: "https://www.manualslib.com/manual/1995488/Triumph-Tiger-900.html"
+    kind: "manual"
+    description: >
+      Vendor handbook for the Tiger 900 range.

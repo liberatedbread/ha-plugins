@@ -371,6 +371,7 @@ features:
 entities:
   - platform: "switch"
     name: "Display Power"
+    key: "power"
     commands:
       turn_on: "display_power_on"
       turn_off: "display_power_off"

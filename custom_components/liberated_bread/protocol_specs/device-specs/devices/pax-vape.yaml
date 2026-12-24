@@ -208,6 +208,7 @@ services:
             length: 1
             name: "message_type"
             type: "uint8"
+            role: "framing"
             notes: "Attribute ID: 0x01 = ACTUAL_TEMP, 0x02 = HEATER_SET_POINT, 0x03 = BATTERY, 0x18 = SUPPORTED_ATTRIBUTES (PaxMessageType enum)"
           - offset: 1
             length: 2

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
+import re
 import struct
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,8 +29,15 @@ from custom_components.liberated_bread.entities.button import (
 from custom_components.liberated_bread.entities.light import LiberatedBreadLightEntity
 from custom_components.liberated_bread.entities.number import LiberatedBreadNumberEntity
 from custom_components.liberated_bread.entities.select import LiberatedBreadSelectEntity
+from custom_components.liberated_bread.spec import loader
 from custom_components.liberated_bread.spec.loader import load_specs
 from custom_components.liberated_bread.spec.models import Command, DeviceSpec, FormatField
+from custom_components.liberated_bread.wifi import discovery as wifi_discovery
+from custom_components.liberated_bread.wifi.http_client import (
+    CommandRefusedError,
+    LiberatedBreadHttpClient,
+)
+from custom_components.liberated_bread.wifi.manager import LiberatedBreadWifiManager
 
 PM5 = "Concept2 Performance Monitor 5 (PM5)"
 SHT31 = "Sensirion SHT31 Smart Gadget (Smart Humigadget)"
@@ -244,7 +255,7 @@ async def test_failed_subscription_backs_off_then_recovers(specs) -> None:
     client.disconnect.assert_awaited_once()
     assert device.available is False
 
-    device.next_subscribe = 0.0
+    device.next_connect = 0.0
     client.start_notify.side_effect = None
     await manager._async_update_data()
     assert device.available is True
@@ -368,3 +379,133 @@ async def test_every_bundled_ble_entity_can_be_built(specs) -> None:
             on_value = entity.state_mapping.get("on_value", 1)
             assert isinstance(on_value, int), (spec.device.name, entity.name, on_value)
     assert built > 200
+
+
+# --- polling, placeholders and Wi-Fi commands --------------------------------
+
+
+def test_placeholder_values_decode_as_no_reading() -> None:
+    field = FormatField.from_dict(
+        {
+            "offset": 0,
+            "length": 2,
+            "name": "co2",
+            "type": "uint16",
+            "scale": 0.1,
+            "no_reading": {"values": {65535: "not fitted"}, "bits": {"0x8000": "calibrating"}},
+        }
+    )
+    assert decode_fields(b"\xff\xff", [field]) == {"co2": None}
+    assert decode_fields(b"\x01\x80", [field]) == {"co2": None}
+    assert decode_fields(b"\x64\x00", [field]) == {"co2": 10.0}
+
+
+@pytest.mark.asyncio
+async def test_poll_interval_backoff_and_advertised_readings(specs) -> None:
+    manager, device = _manager(specs["Xiaomi Mi Flora Plant Sensor"])
+    manager._refresh_characteristics = AsyncMock()
+    await manager._refresh_device(device)
+    assert manager._refresh_characteristics.await_count == 1
+
+    # Read ten minutes ago: a 20 minute interval is not up yet.
+    for characteristic in manager._readable_bound_characteristics(device):
+        manager._last_read[(device.address, characteristic.uuid)] = time.monotonic() - 600
+    await manager._refresh_device(device)
+    assert manager._refresh_characteristics.await_count == 1
+
+    manager._last_read.clear()
+    manager._refresh_characteristics.side_effect = BleakError("busy")
+    await manager._refresh_device(device)
+    await manager._refresh_device(device)
+    assert manager._refresh_characteristics.await_count == 2
+
+    # A device that broadcasts its readings is not connected to at all.
+    device.next_connect = 0.0
+    device.last_advertised = time.monotonic()
+    await manager._refresh_device(device)
+    assert manager._refresh_characteristics.await_count == 2
+
+
+def test_only_harmless_devices_are_polled(specs) -> None:
+    polled = {
+        name for name, spec in specs.items() if spec.extensions.get("gatt_poll")
+    }
+    assert len(polled) == 8
+    assert BOOSTED not in polled
+    ride_mode = [e for e in specs[BOOSTED].entities if e.name == "Ride Mode"]
+    assert ride_mode and all(e.platform == "sensor" and not e.commands for e in ride_mode)
+
+
+@pytest.mark.asyncio
+async def test_refused_wifi_command_keeps_the_device_available(specs) -> None:
+    manager = object.__new__(LiberatedBreadWifiManager)
+    manager.spec = specs["Roku External Control Protocol"]
+    manager.device_id = "tv"
+    manager._uses_soap = False
+    manager.rediscover = AsyncMock()
+    response = MagicMock(status=403)
+    response.text = AsyncMock(return_value="ECP command not allowed in Limited mode.")
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=response)
+    context.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.request.return_value = context
+    manager.client = LiberatedBreadHttpClient("192.0.2.1", 8060, MagicMock(), session)
+    power = next(e for e in manager.spec.entities if e.platform == "switch")
+
+    with pytest.raises(CommandRefusedError, match="Limited mode"):
+        await manager.execute_command(power, "turn_off")
+
+    assert session.request.call_args.args == (
+        "POST",
+        "http://192.0.2.1:8060/keypress/PowerOff",
+    )
+    assert manager._available is True
+    manager.rediscover.assert_not_awaited()
+
+
+def test_bundled_specs_do_not_name_a_private_network() -> None:
+    """Upstream scrubs captures of real homes; a stale copy would undo that."""
+    root = Path(loader.__file__).parents[1] / "protocol_specs/device-specs"
+    leaked = [
+        path.name for path in root.rglob("*.yaml") if re.search(r"\b10\.69\.\d", path.read_text())
+    ]
+    assert leaked == []
+
+
+@pytest.mark.asyncio
+async def test_roku_identity_comes_from_its_query_document(specs, monkeypatch) -> None:
+    discovery = specs["Roku External Control Protocol"].device.discovery
+    method = next(item for item in discovery.methods if item.type == "ssdp")
+    assert method.extensions["query_path"] == "/query/device-info"
+    fetched = []
+
+    async def fetch(location: str) -> str:
+        fetched.append(location)
+        return (
+            "<device-info><serial-number>SN1</serial-number><device-id>ID1</device-id>"
+            "<user-device-name>Den</user-device-name><model-name>50S525</model-name>"
+            "</device-info>"
+        )
+
+    monkeypatch.setattr(wifi_discovery, "_fetch_location_xml", fetch)
+    replies = [
+        b"HTTP/1.1 200 OK\r\nST: roku:ecp\r\nUSN: uuid:a\r\nLOCATION: http://192.0.2.1:8060/\r\n",
+        b"HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\nUSN: b\r\nLOCATION: http://192.0.2.9/\r\n",
+    ]
+
+    async def receive(_sock, _size):
+        if replies:
+            return replies.pop(0), ("192.0.2.1", 1900)
+        raise TimeoutError
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "sock_sendto", AsyncMock(), raising=False)
+    monkeypatch.setattr(loop, "sock_recvfrom", receive, raising=False)
+    monkeypatch.setattr(wifi_discovery.socket, "socket", MagicMock())
+
+    (tv,) = await wifi_discovery.SSDPScanner(discovery).discover(method, 1)
+
+    assert fetched == ["http://192.0.2.1:8060/query/device-info"]
+    assert (tv.display_name, tv.host, tv.port) == ("Den", "192.0.2.1", 8060)
+    assert tv.identity == {"serial": "SN1", "device_id": "ID1"}

@@ -218,7 +218,7 @@ services:
         properties: ["read", "notify"]
         format_match: {offset: 0, value: 0, notes: "Current firmware emits flags 0 and one uint8 BPM. Any other flags require the full SIG parser."}
         format:
-          - {offset: 0, length: 1, name: "flags", type: "uint8", notes: "SIG flags: bit 0 selects uint8 versus uint16 heart rate and other bits select optional fields."}
+          - {offset: 0, length: 1, name: "flags", type: "uint8", role: "framing", notes: "SIG flags: bit 0 selects uint8 versus uint16 heart rate and other bits select optional fields."}
           - {offset: 1, length: 1, name: "heart_rate", type: "uint8", unit: "bpm", notes: "Valid only when flags bit 0 is 0. Do not hard-code a two-byte parser when extended fields are present."}
   - uuid: "00001805-0000-1000-8000-00805f9b34fb"
     name: "Current Time Service (watch-hosted)"
@@ -297,7 +297,7 @@ services:
         name: "DFU Revision"
         properties: ["read"]
         format:
-          - {offset: 0, length: 2, name: "dfu_revision", type: "uint16", endianness: "little", notes: "0x0008 in the pinned firmware."}
+          - {offset: 0, length: 2, name: "dfu_revision", type: "uint16", endianness: "little", role: "identity", notes: "0x0008 in the pinned firmware."}
   - uuid: "00000000-78fc-48fe-8e23-433b3a1942d0"
     name: "InfiniTime Music Service"
     initialization:
@@ -401,7 +401,7 @@ services:
         name: "BLE FS protocol version"
         properties: ["read"]
         format:
-          - {offset: 0, length: 2, name: "version", type: "uint16", endianness: "little", notes: "Version 4 in InfiniTime 1.16.0."}
+          - {offset: 0, length: 2, name: "version", type: "uint16", endianness: "little", role: "identity", notes: "Version 4 in InfiniTime 1.16.0."}
       - uuid: "adaf0200-4669-6c65-5472-616e73666572"
         name: "BLE FS transfer"
         properties: ["read", "write", "notify"]

@@ -288,24 +288,39 @@ services:
             name: "co2_ppm"
             type: "uint16"
             endianness: "little"
+            unit: "ppm"
+            device_class: "carbon_dioxide"
+            no_reading: {bits: {0x8000: "invalid (may be calibrating)"}}
           - offset: 2
             length: 2
             name: "temperature_c_x20"
             type: "uint16"
             endianness: "little"
+            scale: 0.05
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {bits: {0x4000: "invalid (may be calibrating)"}}
           - offset: 4
             length: 2
             name: "pressure_hpa_x10"
             type: "uint16"
             endianness: "little"
+            scale: 0.1
+            unit: "hPa"
+            device_class: "atmospheric_pressure"
+            no_reading: {bits: {0x8000: "invalid (may be calibrating)"}}
           - offset: 6
             length: 1
             name: "humidity_pct"
             type: "uint8"
+            unit: "%"
+            device_class: "humidity"
           - offset: 7
             length: 1
             name: "battery_pct"
             type: "uint8"
+            unit: "%"
+            device_class: "battery"
           - offset: 8
             length: 1
             name: "status_color"
@@ -315,11 +330,14 @@ services:
             name: "interval_s"
             type: "uint16"
             endianness: "little"
+            unit: "s"
           - offset: 11
             length: 2
             name: "ago_s"
             type: "uint16"
             endianness: "little"
+            role: "timestamp"
+            unit: "s"
       - uuid: "f0cd1503-95da-4f4b-9ac8-aa55d312af0c"
         name: "Current readings, basic (Aranet4)"
         properties: ["read"]

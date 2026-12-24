@@ -101,11 +101,17 @@ def decode_fields(raw: bytes | bytearray, fields: list[FormatField]) -> dict[str
         value = _decode_value(chunk, field.field_type, field.endianness)
         if isinstance(value, float) and not math.isfinite(value):
             continue
+        if isinstance(value, int) and value & field.no_reading_bits:
+            decoded[field.name] = None
+            continue
         if isinstance(value, int | float) and not isinstance(value, bool):
             if field.mask is not None and isinstance(value, int):
                 value &= field.mask
                 if field.mask:
                     value >>= (field.mask & -field.mask).bit_length() - 1
+            if value in field.no_reading_values:
+                decoded[field.name] = None
+                continue
             if field.scale is not None and field.scale != 1.0:
                 value = round(value * field.scale, 10)
             if field.value_offset is not None:

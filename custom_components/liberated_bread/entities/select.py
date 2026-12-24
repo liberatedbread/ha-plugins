@@ -22,7 +22,8 @@ async def async_setup_entry_entities(
             LiberatedBreadWifiSelectEntity(manager, entity_def, device_id)
             for device_id, device in manager.devices.items()
             for entity_def in device.entities
-            if entity_def.platform == "select"
+            # Options that come from a live query are not supported yet.
+            if entity_def.platform == "select" and _has_options(manager.spec, entity_def)
         )
         return
     async_add_entities(
@@ -134,3 +135,8 @@ def _resolve_select_parameter(spec, command_name):
     if command is None or command.parameters is None:
         return None
     return command.parameters.params.get("value")
+
+
+def _has_options(spec, entity_def: EntityDef) -> bool:
+    param = _resolve_select_parameter(spec, entity_def.commands.get("select_option"))
+    return bool(param and param.labels)

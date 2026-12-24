@@ -582,6 +582,7 @@ services:
             length: 32
             name: "device_name"
             type: "string"
+            role: "identity"
 
       - uuid: "9c6fff82-0420-41c1-bd98-7a015c45dc5a"
         name: "Has New Update"
@@ -609,6 +610,7 @@ services:
             length: 1
             name: "generation"
             type: "uint8"
+            role: "identity"
 
       - uuid: "9c6fffb0-0420-41c1-bd98-7a015c45dc5a"
         name: "Signature"

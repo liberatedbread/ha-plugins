@@ -472,12 +472,14 @@ services:
             length: 1
             name: "frame_type"
             type: "uint8"
+            role: "framing"
             values:
               3: "reply/update"
           - offset: 1
             length: 1
             name: "register"
             type: "uint8"
+            role: "framing"
           - offset: 2
             length: 1
             name: "battery_level"

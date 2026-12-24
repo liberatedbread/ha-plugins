@@ -626,8 +626,8 @@ services:
           numbered by the unit's data store. Any value not exactly 38 bytes
           is dropped by the app. Needs an MTU of at least 41.
         format:
-          - {offset: 0, length: 4, name: "timestamp", type: "uint32", endianness: "little", unit: "s", notes: "Unix time from the unit's clock."}
-          - {offset: 4, length: 4, name: "datastore_number", type: "uint32", endianness: "little", notes: "Record number in the unit's store (hypothesis: a running sequence number)."}
+          - {offset: 0, length: 4, name: "timestamp", type: "uint32", endianness: "little", role: "timestamp", unit: "s", notes: "Unix time from the unit's clock."}
+          - {offset: 4, length: 4, name: "datastore_number", type: "uint32", endianness: "little", role: "framing", notes: "Record number in the unit's store (hypothesis: a running sequence number)."}
           - {offset: 8, length: 4, name: "fault_flags", type: "uint32", endianness: "little", notes: "The 0x0003 bitfield: byte 8 purifier, byte 9 knob, byte 10 BLE module, byte 11 second unit."}
           - {offset: 12, length: 2, name: "pm1", type: "uint16", endianness: "little", unit: "µg/m³"}
           - {offset: 14, length: 2, name: "pm2_5", type: "uint16", endianness: "little", unit: "µg/m³"}
@@ -673,7 +673,7 @@ services:
               (sensor not initialised), which no signed byte can hold. Byte 1
               may be the high byte of a 16-bit status (it would be 0xff for
               every negative code); not established.
-          - {offset: 1, length: 1, name: "reserved", type: "uint8", notes: "Not read by the app."}
+          - {offset: 1, length: 1, name: "reserved", type: "uint8", role: "framing", notes: "Not read by the app."}
           - {offset: 2, length: 2, name: "pm1", type: "uint16", endianness: "little", unit: "µg/m³", device_class: "pm1"}
           - {offset: 4, length: 2, name: "pm2_5", type: "uint16", endianness: "little", unit: "µg/m³", device_class: "pm25"}
           - {offset: 6, length: 2, name: "pm10", type: "uint16", endianness: "little", unit: "µg/m³", device_class: "pm10"}

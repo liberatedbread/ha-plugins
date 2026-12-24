@@ -278,11 +278,13 @@ services:
             length: 1
             name: "response_type"
             type: "uint8"
+            role: "framing"
             notes: "0x02 for device status; other frame families use this characteristic too."
           - offset: 1
             length: 1
             name: "status_marker"
             type: "uint8"
+            role: "framing"
             notes: "0x01 for device status."
           - offset: 2
             length: 1
@@ -298,6 +300,7 @@ services:
             length: 1
             name: "temperature_marker"
             type: "uint8"
+            role: "framing"
             notes: "0x04 in documented status examples."
           - offset: 5
             length: 1

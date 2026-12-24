@@ -6,7 +6,10 @@ device:
   name: "Tongsheng TSDZ2 Mid-Drive"
   manufacturer: "Tongsheng"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "uart"
+  category: "motor"
   notes: >
     Torque-sensing e-bike mid-drive conversion kit. No radio and no app: the
     controller talks to the display over plain 9600-baud TTL serial on the main
@@ -31,9 +34,29 @@ device:
 
     VERIFICATION: `reported` throughout -- documented by community work
     (hurzhurz/tsdz2) and corroborated by independent OSF forks, but nothing here
-    has been captured from a physical unit by us. Display packet bytes 2 and 4
-    are undocumented even in the sources: unknown, NOT assumed zero.
+    has been captured from a physical unit by us.
 
+    PROJECT STATUS: the original casainho/OpenSourceEBike TSDZ2-Smart-EBike is
+    discontinued ("not in development anymore"); the active stock-display OSF
+    line is emmebrusa/TSDZ2-Smart-EBike-1 ("mbrusa"), whose releases are
+    source-only (compiled locally with SDCC via a Java configurator). HARDWARE
+    REVISION CAVEAT: Enerdan-sold "V2" controllers ship an Infineon XMC1300
+    instead of the STM8S105 -- OSF cannot be flashed on those. WIRELESS BRIDGE:
+    OpenSource-EBike-firmware/TSDZ2_wireless is a ~25 EUR nRF52840 DIY board on
+    the display connector bridging the motor to BLE/ANT+ LEV displays and
+    Garmin/Wahoo head units -- the community answer to the "needs a bridge"
+    note above. Project docs have moved to opensourceebike.github.io; the old
+    opensourceebikefirmware.bitbucket.io links are dead.
+
+    FIRMWARE ARTIFACTS: OSF v1.1.2 hex plus full stock STM8 flash/EEPROM/option
+    dumps (hurzhurz) are archived in the research store -- the stock dumps are
+    effectively the only public stock-firmware image.
+
+  discovery:
+    none: >
+      Nothing to discover: the protocol here is a serial link between the
+      controller and its display, reached by wiring an adapter into the
+      harness. There is no radio and no address space to scan.
   setup:
     required: false
     confidence: "medium"
@@ -42,7 +65,7 @@ device:
     methods:
       - type: "wired"
         description: >
-          Connect a 3.3V USB-TTL adapter to the brown (motor TX) and orange (motor RX) harness lines at 9600 8N1. The telemetry stream is already running; nothing needs to be requested or negotiated.
+          Connect a 5V-tolerant USB-TTL adapter to the brown (motor TX) and orange (motor RX) harness lines at 9600 8N1. Both serial lines run at 5V logic levels with ~5k pull-ups (hurzhurz/pinout.md) — a 3.3V-only adapter risks damage on the brown motor-TX line. The telemetry stream is already running; nothing needs to be requested or negotiated.
         verified: false
     factory_reset:
       applicable: false
@@ -59,7 +82,47 @@ device:
       notes: >
         No WiFi, no account and no passphrase: physical access to the harness
         is the only credential.
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    exclusivity:
+      single_connection: true
+      recovery: >
+        To transmit, take the stock display off the harness first — the
+        display_control packet is the display's job, and two senders on the
+        orange line clash. Listening needs no such step: a receive-only tap on
+        the brown line coexists with the display.
+    enter_pairing_mode:
+      required: false
+    notes: >
+      Nothing gates the documented surface. The motor streams its status
+      packet unprompted and acts on any well-formed display_control packet;
+      there is no handshake, key, or display identity check in the stock
+      protocol as hurzhurz/tsdz2 and the open-source-firmware forks describe
+      it, and nothing is stored about the sender. Physical access to the
+      6-pin connector is the authorisation. The only exclusivity is
+      electrical: one display-side transmitter at a time.
 
+helpful_urls:
+  - title: "hurzhurz/tsdz2 serial communication documentation"
+    url: "https://github.com/hurzhurz/tsdz2/blob/master/serial-communication.md"
+    description: "Community protocol documentation cited by the device page and used for the stock UART packet layout."
+  - title: "TSDZ2 wiki communication protocol"
+    url: "https://github.com/OpenSource-EBike-firmware/TSDZ2_wiki/wiki/Communication-Protocol"
+    description: "Community protocol notes for Tongsheng TSDZ2 firmware variants."
+
+  - title: "TSDZ2 central motor drive system installation manual (PDF)"
+    url: "https://enerpower.de/wp/wp-content/uploads/2019/08/User-Manual-TSDZ2-Central-Motor-Drive-System-EN_CE.pdf"
+    kind: "manual"
+    description: >
+      English installation manual for the TSDZ2, hosted by a distributor — Tongsheng publish little themselves.
+  - title: "TSDZ2 mid-drive installation manual (PDF)"
+    url: "https://wooshbikes.co.uk/manuals/TSDZ2.pdf"
+    kind: "manual"
+    description: >
+      Another distributor's copy, the one this spec's display and setup notes were read from.
 bus:
   link:
     type: "uart"
@@ -113,9 +176,8 @@ bus:
           length: 1
           name: "status_flags"
           type: "bitfield"
-          encoding: "bits: low voltage, unknown, motor running, PAS status"
-          notes: "Exact bit order worth confirming by diffing single-variable changes."
-          verification: "hypothesis"
+          encoding: "bit0 low voltage, bit1 unknown, bit2 motor running (if not in speed limit), bit3 PAS status / pedals spinning"
+          verification: "reported"
         - offset: 3
           length: 1
           name: "torque_sensor_tara"
@@ -138,6 +200,8 @@ bus:
           name: "speed"
           type: "uint16"
           endianness: "little"
+          encoding: "wheel-rotation PERIOD in ~2.04 ms units, NOT a speed: standstill is the maximum 0x0707 (1799); LCDs ignore values above 0x6D6"
+          notes: "A consumer must invert and scale by wheel circumference to get km/h (worked example in hurzhurz/serial-communication.md). Read raw, this value decreases as the bike speeds up."
           verification: "reported"
         - offset: 8
           length: 1
@@ -175,15 +239,14 @@ bus:
           length: 1
           name: "control_flags"
           type: "bitfield"
-          encoding: "bits: headlight, assist levels 2-4, assist off, 6 km/h walk mode, assist level 1, hidden level"
-          notes: "Bit positions described but not precisely pinned; confirm by diffing one change at a time."
-          verification: "hypothesis"
+          encoding: "bit0 headlight, bit1 assist 2, bit2 assist 3, bit3 assist 4, bit4 assist off, bit5 6 km/h walk mode, bit6 assist 1, bit7 hidden/unused assist level"
+          verification: "reported"
         - offset: 2
           length: 1
-          name: "unknown_byte_2"
+          name: "unused_byte_2"
           type: "uint8"
-          notes: "Undocumented in the sources. Unknown, not known-zero -- capture before assuming."
-          verification: "hypothesis"
+          notes: "Documented as \"unused\" upstream (0x00 in the reference example)."
+          verification: "reported"
         - offset: 3
           length: 1
           name: "wheel_size"
@@ -195,8 +258,8 @@ bus:
           length: 1
           name: "unknown_byte_4"
           type: "uint8"
-          notes: "Undocumented in the sources. Unknown, not known-zero."
-          verification: "hypothesis"
+          notes: "Documented upstream as \"unknown, probably unused by LCD\". Unknown, not known-zero."
+          verification: "reported"
         - offset: 5
           length: 1
           name: "max_speed"
@@ -215,6 +278,7 @@ entities:
     name: "Speed"
     device_class: "speed"
     state_field: "motor_status.speed"
+    notes: "Raw field is a rotation period (~2.04 ms/unit, standstill = max 0x0707) — invert and scale by wheel circumference before presenting as speed, or the reading runs backwards."
   - platform: "sensor"
     name: "Battery Level"
     device_class: "battery"

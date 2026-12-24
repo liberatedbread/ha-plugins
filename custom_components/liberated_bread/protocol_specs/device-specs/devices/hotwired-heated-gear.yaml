@@ -36,6 +36,24 @@ device:
     2026-07-31), so this spec likely covers Venture Heat's Bluetooth
     HeatSync/AddHeat line and other MEC Addheat white-labels, not just
     HOTWIRED.
+  safety_advisory:
+    severity: "warning"
+    acknowledge_required: true
+    summary: >-
+      This controls a heated garment worn against the body. Too high a level,
+      or heat left on unattended, can burn skin.
+    detail: >-
+      set_heat is advanced: choose the level with the wearer, start low, and
+      display the commanded level at all times. Do not use it on anyone who
+      cannot feel or react to heat (reduced sensation, asleep, unconscious, a
+      child). The device decides what happens when the BLE link drops, so a
+      client must send Off or a bounded timeout itself on link loss and never
+      re-apply the last level on reconnect without the wearer confirming. Off
+      (level 0) must stay reachable in one tap. The vendor app turns on at
+      full power (level 10); do not copy that default. This spec is not
+      affiliated with HOTWIRED or Comoto, whose instructions govern. The
+      free-form protocol_details safety block restates these client rules for
+      readers; consumers read this advisory.
   identification:
     # No service UUID: 0xFFB0 is the GATT service after connect, and whether
     # it is also advertised is not established (discovery.methods notes).
@@ -177,6 +195,12 @@ services:
               notify characteristic as its acknowledgment; the stock app
               retransmits after 3 s if no matching echo arrives.
             verification: "reported"
+            advanced: true
+            advanced_reason: >-
+              Turns on or raises a heating element worn against the body. A
+              high level, or heat left on after the link drops, can burn skin.
+              Confirm the level with the wearer, display it unambiguously, and
+              keep Off reachable in one tap (heat_off is the ordinary command for it).
             template: [0xAA, "{status}", "{level}", 0x00, 0x00, 0x00, 0x00, 0x55]
             parameters:
               status:
@@ -193,6 +217,14 @@ services:
                 min: 0
                 max: 10
                 description: "Heat level, 0-10 (0 = off/clamp, 10 = max)."
+          heat_off:
+            description: >
+              Turn the heating element off (status 0, level 0). The stock app's
+              OFF frame, AA00000000000055. Ordinary rather than advanced, so a
+              wearer can always stop the heat in one tap; only set_heat, which
+              can turn heat on or raise it, is advanced.
+            verification: "reported"
+            value: [0xAA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x55]
       - uuid: "0000ffb2-0000-1000-8000-00805f9b34fb"
         name: "Status Notify"
         properties: ["read", "notify"]
@@ -222,6 +254,7 @@ services:
             length: 1
             name: "frame_type"
             type: "uint8"
+            role: "framing"
             values:
               0xCC: "status_report"
               0xAA: "command_echo"
@@ -272,6 +305,7 @@ services:
             length: 1
             name: "control_state"
             type: "uint8"
+            role: "framing"
             notes: "Unused by the app; meaning unknown."
 
 # The set_heat frame lives on the ffb1 characteristic as a real command with a
@@ -368,16 +402,16 @@ protocol_details:
 
   product_types:
     - id: "jacket"
-      resource: "R.string.top"
+      app_label: "the app's upper-body garment label"
       description: "Jacket liner — single zone control"
     - id: "pants"
-      resource: "R.string.bottom"
+      app_label: "the app's lower-body garment label"
       description: "Pant liner — single zone control"
     - id: "heating_pad"
-      resource: "R.string.heat_pad"
+      app_label: "the app's heating-pad label"
       description: "Heating pad — single zone control"
     - id: "gloves"
-      resource: "R.string.left / R.string.right"
+      app_label: "the app's left-hand and right-hand glove labels"
       description: >
         Gloves — paired zone, always synced together. If the two modules drift
         to different levels, the app syncs the LOWER one UP to match the higher
@@ -396,7 +430,8 @@ protocol_details:
       - "Off" must be reachable in one tap
       - Current commanded level must be displayed unambiguously at all times
       Stock-app behavior worth knowing: every ON toggle in the vendor app sends
-      level 10 (full power) — the app's control screen calls control("01", …, 10).
+      level 10 (full power) — the app's control screen sends status ON with
+      level 10 on every toggle.
       A replacement client should pick its own default-on level deliberately
       rather than copying that.
 
@@ -405,8 +440,12 @@ entities:
     name: "Heat Level"
     command_characteristic: "0000ffb1-0000-1000-8000-00805f9b34fb"
     fallback_characteristic: "0000fee2-0000-1000-8000-00805f9b34fb"
+    # Bound explicitly rather than left to a consumer's name guessing: this
+    # characteristic carries an 8-byte frame, so there is no bare value to
+    # write and the entity is inert without a command to send.
     commands:
       set_value: "set_heat"
+      turn_off: "heat_off"
     state_characteristic: "0000ffb2-0000-1000-8000-00805f9b34fb"
     fallback_state_characteristic: "0000fee1-0000-1000-8000-00805f9b34fb"
     min_temp: 0

@@ -39,7 +39,8 @@ _DEVICE_REFRESH_TIMEOUT_SECONDS = 20.0
 _OPERATION_TIMEOUT_SECONDS = 30.0
 _IDLE_DISCONNECT_SECONDS = 60.0
 _CONNECT_ATTEMPTS = 3
-_SUBSCRIBE_RETRY_SECONDS = 60.0
+_CONNECT_RETRY_SECONDS = 60.0
+_ADVERTISED_STATE_FRESH_SECONDS = 900.0
 
 
 @dataclass
@@ -54,7 +55,8 @@ class LiberatedBreadDevice:
     available: bool = True
     last_error: str | None = None
     sequence: int = 0
-    next_subscribe: float = 0.0
+    next_connect: float = 0.0
+    last_advertised: float | None = None
 
 
 class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -206,7 +208,7 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     async def _ensure_subscribed(self, device: LiberatedBreadDevice) -> None:
         """Hold a connection open for a device that only reports by notification."""
         address = device.address
-        if time.monotonic() < device.next_subscribe:
+        if time.monotonic() < device.next_connect:
             return
         client = self._clients.get(address)
         if (
@@ -223,7 +225,7 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                         await self._disconnect_unlocked(address)
                         raise ValueError("device accepted no notification subscriptions")
         except Exception as err:  # noqa: BLE001 - isolate each device in the sweep.
-            device.next_subscribe = time.monotonic() + _SUBSCRIBE_RETRY_SECONDS
+            device.next_connect = time.monotonic() + _CONNECT_RETRY_SECONDS
             self._mark_failure(device, err)
             _LOGGER.debug("Subscribing failed for %s", address, exc_info=True)
         else:
@@ -233,11 +235,21 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         address = device.address
         characteristics = self._readable_bound_characteristics(device)
         now = time.monotonic()
+        if now < device.next_connect:
+            return
+        if (
+            device.last_advertised is not None
+            and now - device.last_advertised < _ADVERTISED_STATE_FRESH_SECONDS
+        ):
+            # Its broadcasts already carry the readings; connecting would only
+            # cost battery, and custom firmware may not serve them over GATT.
+            return
+        interval = _gatt_poll_interval(device.spec)
         due = [
             characteristic
             for characteristic in characteristics
-            if now - self._last_read.get((address, characteristic.uuid), 0.0)
-            >= _READ_INTERVAL_SECONDS
+            if (last_read := self._last_read.get((address, characteristic.uuid))) is None
+            or now - last_read >= interval
         ]
         if not due:
             return
@@ -247,6 +259,7 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 async with self._connection_locks.setdefault(address, asyncio.Lock()):
                     await self._refresh_characteristics(device, due)
         except Exception as err:  # noqa: BLE001 - isolate each device in the sweep.
+            device.next_connect = time.monotonic() + _CONNECT_RETRY_SECONDS
             self._mark_failure(device, err)
             _LOGGER.debug("GATT refresh failed for %s", address, exc_info=True)
 
@@ -661,10 +674,11 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 values = decode_payload_format(
                     raw, name, payload_format, company_id=company_id
                 )
-                if values:
-                    self._store_entity_values(
-                        device, values, device.spec.entities, advertisement=True
-                    )
+                if values and self._store_entity_values(
+                    device, values, device.spec.entities, advertisement=True
+                ):
+                    device.last_advertised = time.monotonic()
+                    self._mark_success(device)
 
     def _decode_payload_formats(
         self, device: LiberatedBreadDevice, raw: bytes
@@ -686,11 +700,15 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         values: dict[str, Any],
         entities: list[EntityDef],
         advertisement: bool = False,
-    ) -> None:
+    ) -> bool:
+        """Update entity state; return whether any entity took a value."""
+        stored = False
         for entity in entities:
             mapped = _map_entity_values(entity, values, advertisement)
             if mapped:
                 device.state.setdefault(entity.name, {}).update(mapped)
+                stored = True
+        return stored
 
     def _index_state_entities(self, device_address: str, spec: DeviceSpec) -> None:
         index: dict[str, list[str]] = {}
@@ -767,6 +785,13 @@ def _gatt_polling_enabled(spec: DeviceSpec) -> bool:
     if isinstance(polling, dict):
         return polling.get("enabled") is True
     return polling is True
+
+
+def _gatt_poll_interval(spec: DeviceSpec) -> float:
+    polling = spec.extensions.get("gatt_poll")
+    if isinstance(polling, dict):
+        return float(polling.get("interval", _READ_INTERVAL_SECONDS))
+    return _READ_INTERVAL_SECONDS
 
 
 def _gatt_subscribe_enabled(spec: DeviceSpec) -> bool:

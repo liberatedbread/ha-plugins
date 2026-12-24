@@ -347,6 +347,7 @@ services:
             length: 1
             name: "flags"
             type: "uint8"
+            role: "framing"
             notes: "Bit 0=baseTimePresent, bit 1=datasetIndexPresent, bit 2=timeOffsetPresent, bit 3=sensorStatusPresent, bit 4=noData"
 
       - uuid: "b42e24fa-ade7-11e4-89d3-123b93f75cba"
@@ -489,48 +490,56 @@ services:
             name: "diagnostic_counter_0"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 2
             length: 2
             name: "diagnostic_counter_1"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 4
             length: 2
             name: "diagnostic_counter_2"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 6
             length: 2
             name: "diagnostic_counter_3"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 8
             length: 2
             name: "diagnostic_counter_4"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 10
             length: 2
             name: "diagnostic_counter_5"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 12
             length: 2
             name: "diagnostic_counter_6"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 14
             length: 2
             name: "diagnostic_counter_7"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Raw diagnostic counter; its individual meaning is unknown."
           - offset: 16
             length: 2
@@ -538,6 +547,7 @@ services:
             type: "uint16"
             endianness: "little"
             unit: "Bq/m³"
+            no_reading: {values: {65535: "unavailable"}}
             notes: >
               Snapshot, equals the combined-characteristic value. If any of
               the eight diagnostic counters or either radon average is
@@ -549,6 +559,7 @@ services:
             type: "uint16"
             endianness: "little"
             unit: "Bq/m³"
+            no_reading: {values: {65535: "unavailable"}}
             notes: "Snapshot; 0xFFFF in any of the first ten u16 fields makes the radon summary unavailable."
           - offset: 20
             length: 24
@@ -580,12 +591,14 @@ services:
             length: 6
             name: "unknown"
             type: "bytes"
+            role: "framing"
             notes: "00 00 00 20 00 00 in the local capture; meaning unknown."
           - offset: 218
             length: 4
             name: "base_time"
             type: "uint32"
             endianness: "little"
+            role: "timestamp"
             notes: >
               Matches dataset-info base_time. After 0x73 initializes the RTC
               this is Unix seconds; its clock domain before RTC initialization
@@ -594,11 +607,13 @@ services:
             length: 1
             name: "invalid_flag"
             type: "uint8"
+            role: "framing"
             notes: "History validity flag consumed by the app's parser; 0x00 denotes a valid block, nonzero marks it invalid."
           - offset: 223
             length: 1
             name: "dataset_number"
             type: "uint8"
+            role: "framing"
             notes: "Dataset number reported by dataset info; this is not the request's zero-based dataset offset."
           - offset: 224
             length: 2
@@ -619,12 +634,14 @@ services:
             length: 1
             name: "last_populated_slot"
             type: "uint8"
+            role: "framing"
             notes: "Zero-based index of the last populated 5-minute slot; 11 means all twelve slots are populated."
           - offset: 228
             length: 2
             name: "hourly_record_index"
             type: "uint16"
             endianness: "little"
+            role: "framing"
             notes: "Zero-based hourly record index. Consecutive public blocks carry 2 and 3, not record counts."
 
       - uuid: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
@@ -661,6 +678,7 @@ services:
             length: 1
             name: "reserved"
             type: "uint8"
+            role: "framing"
             notes: "Not parsed by the app; 0x01 in capture."
           - offset: 1
             length: 1
@@ -668,6 +686,7 @@ services:
             type: "uint8"
             scale: 0.5
             unit: "%"
+            no_reading: {values: {255: "no value"}}
           - offset: 2
             length: 1
             name: "ambient_light"
@@ -683,40 +702,47 @@ services:
             name: "radon_24h_avg"
             type: "uint16"
             unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
           - offset: 6
             length: 2
             name: "radon_longterm_avg"
             type: "uint16"
             unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
           - offset: 8
             length: 2
             name: "temperature"
             type: "uint16"
             scale: 0.01
             unit: "C"
+            no_reading: {values: {65535: "no value"}}
           - offset: 10
             length: 2
             name: "pressure"
             type: "uint16"
             scale: 2
             unit: "Pa"
+            no_reading: {values: {65535: "not fitted"}}
             notes: "Wave Plus only; 0xFFFF on Wave 2."
           - offset: 12
             length: 2
             name: "co2"
             type: "uint16"
             unit: "ppm"
+            no_reading: {values: {65535: "not fitted"}}
             notes: "Wave Plus only; 0xFFFF on Wave 2."
           - offset: 14
             length: 2
             name: "voc"
             type: "uint16"
             unit: "ppb"
+            no_reading: {values: {65535: "not fitted"}}
             notes: "Wave Plus only; 0xFFFF on Wave 2."
           - offset: 16
             length: 4
             name: "reserved2"
             type: "bytes"
+            role: "framing"
             notes: >
               Not parsed by the app; 01 00 ff ff in the setup capture,
               00 00 ff ff throughout the steady-state long capture — byte
@@ -758,6 +784,7 @@ services:
             length: 1
             name: "reserved"
             type: "uint8"
+            role: "framing"
             notes: "Not parsed by the app."
           - offset: 1
             length: 1
@@ -765,6 +792,7 @@ services:
             type: "uint8"
             scale: 0.5
             unit: "%"
+            no_reading: {values: {255: "no value"}}
           - offset: 2
             length: 1
             name: "ambient_light"
@@ -780,37 +808,44 @@ services:
             name: "radon_24h_avg"
             type: "uint16"
             unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
           - offset: 6
             length: 2
             name: "radon_longterm_avg"
             type: "uint16"
             unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
           - offset: 8
             length: 2
             name: "temperature"
             type: "uint16"
             scale: 0.01
             unit: "C"
+            no_reading: {values: {65535: "no value"}}
           - offset: 10
             length: 2
             name: "pressure"
             type: "uint16"
             scale: 2
             unit: "Pa"
+            no_reading: {values: {65535: "no value"}}
           - offset: 12
             length: 2
             name: "co2"
             type: "uint16"
             unit: "ppm"
+            no_reading: {values: {65535: "no value"}}
           - offset: 14
             length: 2
             name: "voc"
             type: "uint16"
             unit: "ppb"
+            no_reading: {values: {65535: "no value"}}
           - offset: 16
             length: 4
             name: "reserved2"
             type: "bytes"
+            role: "framing"
             notes: "Not parsed by the app."
 
   # === Wave Mini Air Sensor Service ===

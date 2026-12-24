@@ -238,18 +238,22 @@ services:
             length: 1
             name: "unknown"
             type: "uint8"
+            role: "framing"
           - offset: 1
             length: 1
             name: "reserved_zero"
             type: "uint8"
+            role: "framing"
           - offset: 2
             length: 1
             name: "command_type"
             type: "uint8"
+            role: "framing"
           - offset: 3
             length: 1
             name: "sub_type"
             type: "uint8"
+            role: "framing"
           - offset: 4
             length: 1
             name: "status"

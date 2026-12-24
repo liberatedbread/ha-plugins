@@ -342,6 +342,7 @@ services:
             length: 1
             name: "flags"
             type: "uint8"
+            role: "framing"
             notes: >
               bit0 (0x01): values in kPa (multiply decoded SFLOAT values by
               7.50061683 for mmHg). bit1 (0x02): 7-byte timestamp present at
@@ -377,6 +378,7 @@ services:
             name: "year"
             type: "uint16"
             endianness: "little"
+            role: "timestamp"
             notes: >
               Present only when flags bit1 is set. Little-endian — the one
               little-endian multi-byte field in the record.
@@ -384,22 +386,27 @@ services:
             length: 1
             name: "month"
             type: "uint8"
+            role: "timestamp"
           - offset: 10
             length: 1
             name: "day"
             type: "uint8"
+            role: "timestamp"
           - offset: 11
             length: 1
             name: "hour"
             type: "uint8"
+            role: "timestamp"
           - offset: 12
             length: 1
             name: "minute"
             type: "uint8"
+            role: "timestamp"
           - offset: 13
             length: 1
             name: "second"
             type: "uint8"
+            role: "timestamp"
           - offset: 14
             length: 2
             name: "pulse_sfloat"
@@ -419,6 +426,7 @@ services:
             length: 1
             name: "reserved_17"
             type: "uint8"
+            role: "framing"
             notes: "Unused in the BM85 layout; BM92 may use it — unverified."
           - offset: 18
             length: 1
@@ -535,6 +543,7 @@ services:
             length: 16
             name: "model_number"
             type: "string"
+            role: "identity"
             notes: "Maximum length unverified; standard UTF-8 model string."
       - uuid: "00002a26-0000-1000-8000-00805f9b34fb"
         name: "Firmware Revision String"
@@ -544,6 +553,7 @@ services:
             length: 16
             name: "firmware_revision"
             type: "string"
+            role: "identity"
             notes: "Maximum length unverified."
       - uuid: "00002a27-0000-1000-8000-00805f9b34fb"
         name: "Hardware Revision String"
@@ -553,6 +563,7 @@ services:
             length: 16
             name: "hardware_revision"
             type: "string"
+            role: "identity"
             notes: "Maximum length unverified."
 
   - uuid: "0000180f-0000-1000-8000-00805f9b34fb"

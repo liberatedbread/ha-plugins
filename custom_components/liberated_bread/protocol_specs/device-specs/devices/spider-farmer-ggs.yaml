@@ -6,18 +6,70 @@ device:
   name: "Spider Farmer GGS Grow Light Controller"
   manufacturer: "Spider Farmer"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "light"
+  category_hierarchy: ["light", "led"]
   notes: >
     BLE grow light controller for Spider Farmer LED grow lights.
     Marketed as requiring a cloud app but actually uses a simple local
-    BLE protocol with unencrypted JSON telemetry. $30-50.
+    BLE protocol with (on older firmware) unencrypted JSON telemetry. $30-50.
+    Companion app: Android com.sf.meizhi / iOS id 6476436750 ("Spider
+    Farmer") — an ODM white-label app.
 
-    PROTOCOL: device advertises with name "SF-GGS-CB" and service UUID
-    0xFF00. Device continuously streams JSON telemetry notifications on
-    characteristic 0xFF01. Commands are sent as JSON write requests on
-    0xFF02.
+    PROTOCOL: device advertises with name "SF-GGS-CB"; GATT service UUID is
+    0x00FF (both working codebases — ggs_ble.py in the cited cr0ssn0tice
+    repo and smurfy/esphome-spiderfarmer_ble; only the cr0ssn0tice README
+    table says 0xFF00). Device continuously streams JSON telemetry
+    notifications on characteristic 0xFF01. Commands are sent as JSON write
+    requests on 0xFF02.
 
-    TELEMETRY (notify on 0xFF01): JSON object with sensor and device state:
+    APP CONFIRMATION (2026-08, com.sf.meizhi Android APK, Flutter/Dart):
+    the app's Dart snapshot string table contains the full UUIDs
+    000000ff-…/0000ff01-…/0000ff02-… and no "0000ff00" string anywhere —
+    vindicating the 0x00FF choice over the cr0ssn0tice README's 0xFF00.
+    The JSON method names getDevSta, setLight, setBlower, getSysSta,
+    getConfigFile, setMode, setOnOff, setDevTimezone, setDevActive and
+    setDevDeactive all appear as app strings. Discovery is app-confirmed
+    as a prefix match: the only name string present is "SF-GGS-" — no
+    "SF-GGS-CB" exact string exists in the app. One discrepancy: the app
+    carries "setFanj", not "setFan" — setFan below stays sourced from the
+    community codebases (hardware-verified there), setFanj is listed with
+    the undocumented methods.
+
+    ALSO APP-CONFIRMED (method names present as snapshot strings;
+    payload formats NOT recovered — string-table presence only, no Dart
+    disassembly performed):
+    - Scheduling/timers exist: setCustAD, setRunDays, setPlant, plus
+      setPlantData, setPlantName and getCustPltLst. Upgrades scheduling
+      from LOW (community-guessed) to app-confirmed-existence.
+    - Factory reset over BLE exists: setDevReset — reset is not
+      power-cycle-only (see setup.factory_reset).
+    - WiFi provisioning over BLE exists: setWifi with a wifiPWD field —
+      see setup notes.
+    - Undocumented, app-string-only: setConfigFile, getOtaInfo,
+      setConfigField, getAlarmLog, getDeviceInfo, setFanj, and a wider
+      family set covering the PS5/PS10 power strips and sensor-hub
+      features: setOutlet, setPS5, setPS10, setTemp, setHumi, setCo2,
+      setSensorHeating, setTempUnit, setBuzz, setHldMod, setLhtCtl,
+      setNutr, setSpray, setWtrPump, setWtrSlt, setRange, setRoom.
+
+    SECURITY NOTE: the APK embeds an MQTT client (broker host
+    sf.mqtt.spider-farmer.com) and ships an EMQX client certificate and
+    private key as app assets — i.e. the cloud client credential is
+    extractable by anyone holding the APK. Existence noted only; the
+    cert/key material is deliberately not reproduced here. The local
+    BLE path in this spec does not use or need it.
+
+    FIRMWARE QUALIFIER: unencrypted JSON holds for controller FW <= 3.2
+    (and PS5 1.7 / PS10 2.9 / LC 1.5). Controller FW 3.14 encrypts BLE
+    payloads with AES-CBC (key/IV per product/firmware, unpublished) and
+    this spec is largely invalid there — the community advises staying on
+    FW <= 3.2 if local BLE matters.
+
+    TELEMETRY (notify on 0xFF01): JSON wrapped in a method envelope —
+    {"method":"getDevSta","code":200,"data":{...}} where data is:
     ```
     {"sensor":{"temp":25.4,"humi":55.2,"vpd":1.2},
      "fan":{"level":3,"on":1},
@@ -34,36 +86,67 @@ device:
     COMMANDS (write JSON to 0xFF02):
     - Get status: `{"method":"getDevSta"}`
     - Set light: `{"method":"setLight","data":{"on":1,"level":50}}`
-    - on: 0=off, 1=on; level: 0-100
+    - Set fan: `{"method":"setFan","data":{"on":1,"level":N}}` (level 0-10)
+    - Set blower: `{"method":"setBlower","data":{"modeType":0,"on":1,"level":N}}` (level 0-100)
+    - Also observed (pre-encryption firmware): getSysSta (device id + FW/HW
+      versions), getConfigFile, setMode, setOnOff, setDevTimezone,
+      setDevActive / setDevDeactive
+    - on: 0=off, 1=on; light level: 0-100
 
-    DISCOVERY: name "SF-GGS-CB" is the reliable signal. Service 0xFF00 is
-    present in advertisement. No pairing or bonding required.
+    DISCOVERY: the app matches on the name prefix "SF-GGS-" (the only
+    name string in the snapshot; app-confirmed). The prefix covers the
+    family: the SF-GGS-CB controller, the SF-GGS-PS5 / SF-GGS-PS10 power
+    strips and the SF-GGS-LC light controller. Whether a service UUID is
+    present in the advertisement is unverified.
+    No pairing or bonding required.
 
-    The Espressif BLE implementation fragments the JSON across multiple
-    notification packets. The ESP32 MQTT bridge example at
+    FRAME HEADER CAVEAT: notifications are reported to carry a structured
+    20-byte vendor frame header (per smurfy/esphome-spiderfarmer_ble
+    parse_data()), not "Espressif fragmentation garbage": magic
+    0xAAAA0003, payload size, msgtype (0x0001 = plaintext JSON, 0x0002 =
+    AES-encrypted), CRC-16 of the total payload, total size, block
+    offset, block size, then block data and a trailing CRC-16;
+    fragmentation/reassembly is a vendor protocol layer. This frame
+    layout comes solely from that community ESP32 codebase — no
+    corresponding structure (0xAAAA0003 magic, msgtype table) was found
+    in the app's snapshot strings, so it is UNVERIFIABLE from the app
+    without Dart disassembly. Kept here as the best available
+    description, not as app-confirmed fact. The ESP32 MQTT bridge
+    example at
     github.com/cr0ssn0tice/Spider-Farmer-GGS-Controller-MQTT accumulates
     fragments into a buffer and parses when `fan"` and `}}` are both present.
 
-    CONFIDENCE: HIGH for service/characteristic UUIDs, JSON telemetry
-    format, getDevSta and setLight commands — sourced from the Python
-    BLE control script (ggs_ble.py) and ESP32 MQTT bridge (Arduino sketch).
+    CONFIDENCE: HIGH for service/characteristic UUIDs (0x00FF/0xFF01/0xFF02),
+    JSON telemetry format, getDevSta and setLight commands — sourced from the
+    Python BLE control script (ggs_ble.py) and ESP32 MQTT bridge (Arduino
+    sketch), corroborated by smurfy/esphome-spiderfarmer_ble and by the
+    vendor app's string table; applies to
+    FW <= 3.2 only (LOW for current encrypted firmware — the FW 3.14
+    AES-CBC keys remain unattributable: no key material was found in app
+    strings, and recovering them would need Dart disassembly).
     MEDIUM: write format for fan/brightness/on/off fully confirmed.
-    LOW: scheduling/timer commands, companion app package ID.
+    Scheduling/timer commands: EXISTENCE app-confirmed (setCustAD,
+    setRunDays, setPlant, …) but payload formats undocumented — treat
+    individual scheduling payloads as LOW.
 
   identification:
-    local_name: "SF-GGS-CB"
+    # The controller advertises exactly "SF-GGS-CB" (no serial suffix); the
+    # discovery matcher below uses the "SF-GGS-" family prefix, which also
+    # catches the PS5/PS10 power strips and LC light controller.
+    local_names:
+      - "SF-GGS-CB"
     service_uuids:
-      - "0000ff00-0000-1000-8000-00805f9b34fb"
+      - "000000ff-0000-1000-8000-00805f9b34fb"
 
   discovery:
     methods:
       - type: "ble_scan"
         ble:
           local_name:
-            match: "exact"
-            value: "SF-GGS-CB"
+            match: "prefix"
+            value: "SF-GGS-"
           service_uuids:
-            - "0000ff00-0000-1000-8000-00805f9b34fb"
+            - "000000ff-0000-1000-8000-00805f9b34fb"
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -73,14 +156,18 @@ device:
     required: false
     confidence: "high"
     notes: >
-      No provisioning. Device advertises as "SF-GGS-CB". Subscribe to
-      0xFF01 for JSON telemetry. Write commands to 0xFF02.
+      No provisioning is required for local control: connect, subscribe to
+      0xFF01 for JSON telemetry, write commands to 0xFF02. The app does
+      contain a BLE WiFi provisioning path (method setWifi with a wifiPWD
+      field — app-string-confirmed, payload format unverified) used to
+      join the device to a WLAN for cloud/MQTT operation; the local BLE
+      path in this spec neither uses nor needs it.
     methods:
       - type: "ble_direct"
-        verified: true
+        verified: false
         description: >
-          Scan for "SF-GGS-CB", connect, subscribe to 0xFF01 notifications.
-          Write JSON commands to 0xFF02.
+          Scan for the "SF-GGS-" name prefix, connect, subscribe to 0xFF01
+          notifications. Write JSON commands to 0xFF02.
         ble:
           pairing_required: false
         steps:
@@ -89,20 +176,33 @@ device:
             request:
               protocol: "ble_gatt"
           - action: >
-              Scan for exact name "SF-GGS-CB" or 0xFF00 service and connect.
+              Scan for name prefix "SF-GGS-" or 0x00FF service and connect.
             actor: "client"
           - action: >
               Subscribe to notifications on 0xFF01 and buffer/parse JSON.
             actor: "client"
     factory_reset:
-      confidence: "low"
-      effect: "Power-cycling resets the connection."
+      confidence: "medium"
+      effect: >
+        A BLE factory-reset method exists: setDevReset (app-string-confirmed
+        in the vendor APK; payload format and exact effect unverified —
+        presumed a JSON write {"method":"setDevReset"} to 0xFF02 following
+        the family's verified envelope pattern, not hardware-tested).
+        Power-cycling only resets the connection, not the device config.
       procedures:
+        - name: "BLE reset (app-derived, unverified)"
+          steps:
+            - action: >
+                Write {"method":"setDevReset"} to characteristic 0xFF02.
+              actor: "client"
+              expect: >
+                Unverified. Method name confirmed present in the vendor
+                app; payload and device behaviour not captured on hardware.
         - name: "Power cycle"
           steps:
             - action: "Remove and reapply power."
               actor: "user"
-              expect: "Device powers on and advertises as SF-GGS-CB."
+              expect: "Device powers on and advertises with the SF-GGS- name prefix."
     rejoin:
       in_place_supported: true
       requires_factory_reset: false
@@ -115,18 +215,30 @@ device:
         Cloud-free local protocol. Marketed cloud dependency is unused
         by the local BLE path.
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
-  - uuid: "0000ff00-0000-1000-8000-00805f9b34fb"
+  - uuid: "000000ff-0000-1000-8000-00805f9b34fb"
     name: "Spider Farmer GGS Service"
     characteristics:
       - uuid: "0000ff01-0000-1000-8000-00805f9b34fb"
         name: "Notify"
         properties: ["notify"]
         notes: >
-          JSON telemetry stream. Device sends fragmented JSON packets.
-          Buffer and accumulate until valid JSON with "fan" and "}}" is
-          complete. Telemetry includes: sensor (temp, humi, vpd),
-          fan (level, on), blower (level), light (level, on).
+          JSON telemetry stream, wrapped: {"method":"getDevSta","code":200,
+          "data":{...}}. Device sends fragmented JSON packets behind a
+          20-byte 0xAAAA0003 vendor frame header (msgtype 0x0001 plaintext /
+          0x0002 AES-CBC on FW 3.14+) — community-sourced only, not
+          app-confirmed; see FRAME HEADER CAVEAT in device.notes. Buffer
+          and accumulate until valid
+          JSON with "fan" and "}}" is complete. Telemetry data includes:
+          sensor (temp, humi, vpd), fan (level, on), blower (level),
+          light (level, on).
 
       - uuid: "0000ff02-0000-1000-8000-00805f9b34fb"
         name: "Write"
@@ -135,6 +247,14 @@ services:
           Command channel. Write JSON strings:
           - Status: `{"method":"getDevSta"}`
           - Set light: `{"method":"setLight","data":{"on":1,"level":50}}`
+          - Set fan: `{"method":"setFan","data":{"on":1,"level":N}}` (0-10)
+          - Set blower: `{"method":"setBlower","data":{"modeType":0,"on":1,"level":N}}` (0-100)
+          - Also observed (FW <= 3.2): getSysSta, getConfigFile, setMode,
+            setOnOff, setDevTimezone, setDevActive/setDevDeactive
+          - App-string-only (names confirmed in the vendor APK, payloads
+            undocumented): setDevReset, setWifi (wifiPWD), setCustAD,
+            setRunDays, setPlant, setConfigFile, getOtaInfo and the wider
+            family set listed in device.notes.
           Use write_with_response (GATT write request) for reliability.
 
 entities:
@@ -145,14 +265,56 @@ entities:
     command_characteristic: "0000ff02-0000-1000-8000-00805f9b34fb"
   - platform: "sensor"
     name: "Temperature"
+    device_class: "temperature"
     state_characteristic: "0000ff01-0000-1000-8000-00805f9b34fb"
+    notes: >
+      `data.sensor.temp` of the reassembled getDevSta JSON. No format block
+      is possible — the value is a JSON number inside a framed, fragmented
+      (and on FW 3.14+ encrypted) text stream; see remaining_unknowns.
   - platform: "sensor"
     name: "Humidity"
+    device_class: "humidity"
     state_characteristic: "0000ff01-0000-1000-8000-00805f9b34fb"
+    notes: "`data.sensor.humi` of the getDevSta JSON; same caveat as Temperature."
   - platform: "sensor"
     name: "VPD"
     state_characteristic: "0000ff01-0000-1000-8000-00805f9b34fb"
+    notes: "`data.sensor.vpd` of the getDevSta JSON; same caveat as Temperature."
   - platform: "fan"
     name: "Fan"
     features: ["speed"]
     state_characteristic: "0000ff01-0000-1000-8000-00805f9b34fb"
+
+helpful_urls:
+  - title: "Spider Farmer GGS controller operating manual (PDF, vendor-hosted)"
+    url: "https://www.spider-farmer.com/wp-content/uploads/2025/08/GGS-Controller-Operating-Manual.pdf"
+    kind: "manual"
+    description: >
+      Current vendor manual for the GGS controller.
+  - title: "Spider Farmer GGS system user manual (PDF, vendor-hosted)"
+    url: "https://www.spider-farmer.com/wp-content/uploads/2021/09/GGS-System-User-Manual.pdf"
+    kind: "manual"
+    description: >
+      The earlier system manual, matching the firmware most units in the field run.
+  - title: "Spider Farmer: manual download centre"
+    url: "https://www.spider-farmer.com/user-manual-download-center/"
+    kind: "vendor_support"
+    description: >
+      Vendor index for the rest of the range.
+
+remaining_unknowns:
+  - >
+    Temperature, Humidity and VPD have no format block and cannot be given
+    one: the readings are JSON numbers (`data.sensor.temp` / `humi` / `vpd`
+    of the getDevSta reply) inside a text payload that is split across
+    notifications behind a 20-byte 0xAAAA0003 frame header, and encrypted
+    with AES-CBC on controller firmware 3.14 and later. Decoding needs
+    frame reassembly, (on new firmware) a key nobody has published, and a
+    JSON path — the format vocabulary has fixed byte offsets only. The
+    entities keep their names so the surface is settled; a consumer on
+    FW <= 3.2 reassembles the JSON itself.
+  - >
+    The units of the three JSON fields are not pinned down here: community
+    clients show temp as the controller's display unit (C or F, following a
+    device setting) and humi as percent, and vpd in kPa, none of which has
+    been confirmed against a unit by this project.

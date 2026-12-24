@@ -632,6 +632,7 @@ services:
             length: 1
             name: "unknown_1"
             type: "uint8"
+            role: "framing"
             notes: "Unknown. Write back what was read."
           - offset: 2
             length: 1
@@ -645,6 +646,7 @@ services:
             length: 2
             name: "unknown_3_4"
             type: "bytes"
+            role: "framing"
             notes: "Unknown. Write back what was read."
         commands:
           set_temperature_unit:
@@ -676,12 +678,14 @@ services:
             unit_values:
               0: "F"
               1: "C"
+            no_reading: {values: {-2000: "no probe"}}
             notes: "Whole degrees. Below -500 = no probe (the device sends -2000, raw 30 f8). unit_flag in byte 2 repeats the unit."
           - offset: 2
             length: 1
             name: "unit_flag"
             type: "uint8"
             mask: 0x80
+            role: "framing"
             values:
               0: "F"
               1: "C"
@@ -705,6 +709,7 @@ services:
             unit_values:
               0: "F"
               1: "C"
+            no_reading: {values: {-2000: "off"}}
             notes: "-2000 = off."
           - offset: 2
             length: 2
@@ -718,6 +723,7 @@ services:
             unit_values:
               0: "F"
               1: "C"
+            no_reading: {values: {-2000: "off or never set"}}
             notes: "The peak target. -2000 = off or never set."
         commands:
           set_probe_1_alarm: &igrill_set_alarm_command

@@ -29,12 +29,12 @@ device:
       colour, target temperature, mug name and date-time, every one restored to its
       original value and the restoration verified by reading it back.
 
-      `minimally-verified` rather than `mostly-verified`, for two reasons. This
-      file covers five body styles and only the Mug 2 was in the room, and the
-      characteristic table is not uniform across them. And the whole claiming and
-      reset block is untested, because the unit arrived already claimed: exercising
-      it from scratch means a factory reset, and losing a working claim to test the
-      path that restores it is not a trade worth making on one unit.
+      `minimally-verified` rather than `mostly-verified`: this file covers five
+      body styles and only the Mug 2 was tested, and the characteristic table is
+      not uniform across them. The first unit arrived already claimed. Subsequent
+      resets on both Mug 2 units verified the reset and unclaimed-write behavior,
+      and the official app completed a fresh guest claim on the fw-394 unit; an
+      independent client still cannot reproduce the app's UDSK derivation.
 
       A second Ember Mug 2 on 2026-08-19, firmware 394, hardware 10, serial
       <serial>: the characteristic table enumerated identical to the first
@@ -64,6 +64,11 @@ device:
       Control switch's rebinding to it restate the hardware-exercised
       2026-08-16 0x0000 write as a declared command; the new binding itself
       has not been driven through a spec-driven consumer.
+
+      2026-12-22: set_target_temp now declares the single scaled little-endian
+      uint16 parameter the 2026-08-16 hardware run exercised (56.50 °C to raw
+      5650, bytes 12 16). This corrects the command schema's earlier split into
+      unrelated low/high byte inputs; no new device write is claimed.
   protocol: "ble"
   category: "appliance"
   notes: >
@@ -82,11 +87,13 @@ device:
     Home Assistant discovery matches local names `Ember C*` and `Ember T*` with
     manufacturer_id 961, plus the known service UUIDs.
 
-    Pairing/auth: public libraries can connect locally with BLE pairing, but
-    writes may fail until the product has first been set up in the official app.
-    python-ember-mug models DSK (read) and UDSK (read/write, base64-encoded
-    string); its `make_writable()` helper attempts to write a random UDSK if the
-    mug is not writable. Treat UDSK/DSK details as partially understood.
+    Pairing/auth: a claimed mug permits local reads and writes without cloud
+    access. A new or factory-reset mug rejects every write, including UDSK,
+    until the official app completes its initial claim flow. Public clients
+    that write a random UDSK therefore cannot initialize an unclaimed mug.
+    Two official-app clients derived the same UDSK on one unit, including a
+    fresh guest install with no account, but the local derivation remains
+    unknown. Treat UDSK/DSK details as partially understood.
 
     Temperature values are little-endian uint16 centi-degrees C. Target 0x0000
     disables temperature control. python-ember-mug enforces setpoint bounds of
@@ -125,9 +132,9 @@ device:
 
     An unclaimed mug refuses every write with ATT 0x03. Target, LED and mug name
     were each refused after the reset, having each been written successfully an
-    hour earlier while claimed. So the claiming procedure this file documents,
-    write a UDSK to fc54000f, cannot bootstrap: the write is locked until the mug
-    is claimed. Something else unlocks a fresh mug and no source here says what.
+    hour earlier while claimed. UDSK itself is refused too, so a client cannot
+    bootstrap by inventing and writing that value. The official app's claim flow
+    derives a device-specific UDSK; its derivation remains the missing piece.
 
     This mug also caps its ATT MTU at 23. BlueZ asked 517 and got 23, leaving a
     twenty byte payload, and it does not answer prepare-write, so no client can
@@ -242,20 +249,25 @@ device:
     required: false
     confidence: "medium"
     notes: >
-      There is nothing to provision — no network, no account, no cloud. Ember
-      support confirms the mug even works with no client at all: unpaired it
-      holds a fixed 135 F (~57 C) default target, inside the 49-63 C settable
-      range. What trips clients up instead is write authorization: several
-      libraries report that a mug fresh out of the box accepts reads but
-      rejects writes until a client has claimed it by writing the UDSK
-      characteristic (what python-ember-mug calls making the mug writable).
-      Historically that first claim was done by the vendor app.
+      There is no Wi-Fi to provision, and an already-claimed mug works with a
+      local client without cloud access. Ember support says the mug also works
+      with no client at all: unpaired it holds a fixed 135 F (~57 C) default
+      target, inside the 49-63 C client-safe settable range. Third-party write
+      access is the part that needs initial setup: a new or factory-reset mug
+      rejects every write, including UDSK, with ATT 0x03. Use the official app
+      to complete that claim before connecting another client. A fresh guest
+      install with no account completed the claim on the fw-394 test unit, and
+      two app installs derived the same UDSK locally. The derivation itself is
+      still unknown and a network-blocked claim has not been tested, so this
+      document cannot yet automate first-time claiming.
     methods:
       - type: "ble_direct"
         verified: false
         description: >
-          Scan, connect, then claim write access. Temperature reads work
-          immediately; setpoint and LED writes may not.
+          Complete the official app's initial claim if the mug is new or was
+          factory reset, then scan and connect directly. An already-claimed
+          mug can skip the app. Temperature reads work before the claim;
+          setpoint and LED writes require it.
         ble:
           advertised_name: "Ember"
           # HARDWARE, and this one is genuinely both. Left true, with the split
@@ -272,24 +284,25 @@ device:
           # concludes it never needs to pair gets everything except the one
           # characteristic the claim flow starts from.
           pairing_required: true
-          pin_source: "None — claiming is a characteristic write, not a BLE PIN pairing."
+          pin_source: "No BLE PIN; ordinary state reads need no pairing, while the DSK read needs an encrypted link."
         steps:
           - action: "Put the mug in pairing mode by holding the button on the base until the LED shows the pairing colour."
             actor: "user"
             expect: "Mug advertises with local name Ember*; the manufacturer ID depends on firmware (0x03C1/961 on fw 394, 0xFFFF on fw 367)."
+          - action: "For a new or factory-reset mug, complete the initial claim in the official Ember app, then close the app so it releases the single BLE connection."
+            actor: "user"
+            notes: >
+              A fresh guest install with no account completed this on the
+              fw-394 test unit. Do not substitute a random UDSK write: an
+              unclaimed mug rejects that write too, and the app's deterministic
+              UDSK derivation has not been independently reproduced.
           - action: "Connect and read the device state characteristics to confirm the link."
             actor: "client"
             request:
               protocol: "ble_gatt"
-          - action: "If writes are rejected, claim the mug by writing a UDSK value."
-            actor: "client"
-            request:
-              protocol: "ble_gatt"
-              action: "Write UDSK"
             notes: >
-              python-ember-mug's make_writable() writes a random UDSK. Treat
-              the DSK/UDSK semantics as partially understood; keep the value
-              you wrote, since it is the client's claim on the mug.
+              Ordinary state reads need no BLE pairing. Reading the DSK starts
+              an encrypted-link negotiation and needs a working pairing agent.
     factory_reset:
       confidence: "high"
       effect: >
@@ -302,7 +315,7 @@ device:
         re-claimed through the Ember app.
       procedures:
         - name: "Factory reset"
-          # Run against hardware (fw-367 and fw-394 Mug 2 units, 2026-08-16),
+          # Run against hardware (fw-367 on 2026-08-16 and fw-394 on 2026-08-19),
           # which is what `verified` means: the LED sequence and the post-reset
           # state below were observed, not read off a support page. The app's
           # own troubleshooting copy gives a different hold time.
@@ -336,7 +349,7 @@ device:
       stored_on_device:
         - "UDSK claim value"
       issued_to_client:
-        - "DSK read from the mug, and the UDSK the client wrote"
+        - "DSK read from the mug over an encrypted link; the official app derives and writes the UDSK during the initial claim"
   pairing:
     required: false
     confidence: "high"
@@ -493,6 +506,7 @@ services:
             length: 16
             name: "name"
             type: "string"
+            role: "identity"
 
       - uuid: "fc540002-236c-4c94-8fa9-944a3e5353fa"
         name: "Current Temperature"
@@ -597,25 +611,24 @@ services:
             value: [0x00, 0x00]
           set_target_temp:
             verification: "confirmed"
-            description: "Set target temperature (value * 0.01 = degrees C; 0x0000 disables heater)"
-            template: ["{temp_low}", "{temp_high}"]
+            description: >
+              Set a nonzero target temperature. The single parameter is the
+              little-endian uint16 value in centi-°C: 56.50 °C becomes raw
+              5650 and wire bytes 12 16. Use set_target_temp_off for 0x0000.
+            template: ["{target_temp_raw}"]
             parameters:
-              temp_low:
-                type: "uint8"
-                min: 0
-                max: 255
+              target_temp_raw:
+                type: "uint16"
+                endianness: "little"
+                scale: 0.01
+                unit: "C"
+                min: 4900
+                max: 6300
                 description: >
-                  Low byte of the little-endian uint16 target in centi-°C.
-                  The pair encodes round(target_c * 100): 56.5 C -> 5650 ->
-                  temp_low 0x12, temp_high 0x16. Wire unit is °C even when
-                  the display unit (fc540004) is Fahrenheit.
-              temp_high:
-                type: "uint8"
-                min: 0
-                max: 255
-                description: >
-                  High byte of the same little-endian centi-°C value; 0x0000
-                  across both bytes disables temperature control.
+                  Target temperature in centi-°C on the wire. The bounds are
+                  RAW values: 4900-6300 represents the client-safe 49-63 °C
+                  range. Wire unit is °C even when the display unit
+                  (fc540004) is Fahrenheit.
         format:
           - offset: 0
             length: 2
@@ -624,9 +637,12 @@ services:
             scale: 0.01
             unit: "C"
             notes: >
-              0x0000 means temperature control disabled, not 0 °C. Nonzero
-              setpoints are accepted in 49-63 °C (120-145 °F converted to
-              centi-°C before writing).
+              0x0000 means temperature control disabled, not 0 °C; use the
+              separate set_target_temp_off constant command for that case.
+              Clients should limit normal nonzero setpoints to 49-63 °C
+              (120-145 °F converted to centi-°C before writing). The hardware
+              also accepted 40 and 70 °C in the verification run, so these are
+              client-safety bounds rather than a firmware-enforced range.
 
       - uuid: "fc540004-236c-4c94-8fa9-944a3e5353fa"
         name: "Temperature Unit"
@@ -692,11 +708,14 @@ services:
           different temperatures.
 
 
-          So orlopau's note is half right. He is wrong that the device only produces 0 and 30. He is right
-          that a client should not read the intermediates, and the app treating
-          this as an empty-or-not signal looks like a sound decision rather than a
-          limitation. Anything bound to this as a percentage will flap by twenty
-          points with the mug sitting still.
+          So orlopau's note is half right. He is wrong that the device only
+          produces 0 and 30, but right that a client should not interpret the
+          intermediates as a fill fraction. A percentage will flap by twenty
+          points with the mug sitting still. An empty/not-empty entity would
+          overclaim reliability too: fc540008 stayed at state 1 and this
+          characteristic stayed at 0 for twenty minutes with a full mug (see
+          Liquid State). Keep the raw value available for diagnostics without
+          presenting it as a trustworthy fill measurement.
 
 
           What it is actually measuring is not established. The drift between the
@@ -1063,14 +1082,17 @@ services:
             length: 2
             name: "firmware_version"
             type: "uint16"
+            role: "identity"
           - offset: 2
             length: 2
             name: "hardware_version"
             type: "uint16"
+            role: "identity"
           - offset: 4
             length: 2
             name: "bootloader_version"
             type: "uint16"
+            role: "identity"
 
       - uuid: "fc54000d-236c-4c94-8fa9-944a3e5353fa"
         name: "Mug ID"
@@ -1102,10 +1124,12 @@ services:
             length: 6
             name: "mug_id"
             type: "bytes"
+            role: "identity"
           - offset: 7
             length: 16
             name: "serial_number"
             type: "string"
+            role: "identity"
 
       - uuid: "fc54000e-236c-4c94-8fa9-944a3e5353fa"
         name: "DSK"
@@ -1152,6 +1176,7 @@ services:
             length: 20
             name: "dsk"
             type: "bytes"
+            role: "key_material"
             # HARDWARE: confirmed 20 bytes, read off this unit once the link was
             # encrypted. Previously carried from python-ember-mug and unmeasured.
 
@@ -1212,16 +1237,22 @@ services:
         commands:
           set_udsk:
             verification: "reported"
-            description: "Write app auth/user DSK material; exact semantics uncertain"
+            description: >
+              Write the 20-byte UDSK previously derived by the official app
+              for this mug. A random value cannot bootstrap an unclaimed mug;
+              its derivation remains unknown.
             template: ["{udsk_bytes}"]
             parameters:
               udsk_bytes:
                 type: "bytes"
+                min_length: 20
+                max_length: 20
         format:
           - offset: 0
             length: 20
             name: "udsk"
             type: "bytes"
+            role: "key_material"
 
       - uuid: "fc540010-236c-4c94-8fa9-944a3e5353fa"
         name: "Control Register Address"
@@ -1251,6 +1282,7 @@ services:
             length: 1
             name: "control_register_address"
             type: "uint8"
+            role: "framing"
 
       - uuid: "fc540011-236c-4c94-8fa9-944a3e5353fa"
         name: "Control Register Data"
@@ -1276,6 +1308,7 @@ services:
             length: 1
             name: "control_register_data0"
             type: "uint8"
+            role: "framing"
 
       - uuid: "fc540012-236c-4c94-8fa9-944a3e5353fa"
         name: "Push Event"
@@ -1404,6 +1437,7 @@ services:
             length: 1
             name: "record_id"
             type: "uint8"
+            role: "framing"
             # HARDWARE: 05 alone terminates a burst. Ids 1, 2 and 4 are followed
             # by a subtype byte, a length byte, and that many payload bytes.
 
@@ -1587,6 +1621,7 @@ entities:
 
   - platform: "switch"
     name: "Temperature Control"
+    key: "power"
     state_characteristic: "fc540003-236c-4c94-8fa9-944a3e5353fa"
     state_mapping:
       value: "target_temp_raw"
@@ -1595,10 +1630,11 @@ entities:
       turn_off: "set_target_temp_off"
     notes: >
       turn_off is the declared set_target_temp_off (write 0x0000). There is
-      deliberately NO turn_on: switching back on means restoring the previous
-      nonzero target temperature, which the device does not store — that is
-      client-side statefulness (remember the last nonzero target_temp_raw and
-      re-send it via set_target_temp), not a command this spec can declare.
+      deliberately NO turn_on: switching back on means restoring the
+      previous nonzero target temperature, which the device does not store —
+      that is client-side statefulness (remember the last nonzero
+      target_temp_raw and re-send it via set_target_temp), not a command
+      this spec can declare.
 
   - platform: "select"
     name: "Temperature Unit"
@@ -1643,27 +1679,6 @@ entities:
     state_mapping:
       value: "on_charging_base"
       on_value: 1
-
-  - platform: "sensor"
-    name: "Liquid Level"
-    # HARDWARE: the binding and the scale are both right, and the underlying value
-    # is not steady enough to publish as a percentage. Over two 40 minute captures
-    # on 2026-08-15 where nobody touched the water, the raw byte wandered 5 to 12
-    # and 7 to 12, changing between consecutive reads on 9 and 27 percent of
-    # samples. Through this scale that is a sensor moving between 17 and 40 percent
-    # with the mug sitting still, and the two runs settled at different values for
-    # the same fill.
-    #
-    # It does read 0 on a genuinely empty mug and it does move when liquid goes in,
-    # so an empty-or-not binary sensor off this characteristic would be solid.
-    # A percentage will flap. Worth a filter or a rethink of the entity type rather
-    # than a change to anything below.
-    unit: "%"
-    state_characteristic: "fc540005-236c-4c94-8fa9-944a3e5353fa"
-    state_mapping:
-      value: "liquid_level"
-      # 100/30 — raw 0-30 maps to 0-100 % (python-ember-mug formats raw / 30 * 100)
-      scale: 3.3333333333333335
 
   - platform: "sensor"
     name: "Liquid State"

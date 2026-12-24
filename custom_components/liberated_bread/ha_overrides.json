@@ -328,6 +328,10 @@
       "Temperature Control": {
         "commands": {}
       }
+    },
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 120
     }
   },
   "HOTWIRED 12V Bluetooth Heated Gear": {
@@ -370,6 +374,10 @@
         "characteristic": "00001a00-0000-1000-8000-00805f9b34fb",
         "command": "enable_realtime"
       }
+    },
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 1200
     }
   },
   "Magic Display": {
@@ -391,7 +399,8 @@
     "hazardous_commands": [
       "set_lights_power",
       "set_lights_startup",
-      "set_brake_light_pattern"
+      "set_brake_light_pattern",
+      "set_ride_mode"
     ],
     "entities": {
       "Lights": {
@@ -402,6 +411,10 @@
       },
       "Brake Light Blink": {
         "commands": {}
+      },
+      "Ride Mode": {
+        "platform": "sensor",
+        "commands": {}
       }
     }
   },
@@ -409,10 +422,16 @@
     "gatt_subscribe": true
   },
   "Sensirion SHT31 Smart Gadget (Smart Humigadget)": {
-    "gatt_poll": true
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 300
+    }
   },
   "Bose Sleepbuds II": {
-    "gatt_poll": true,
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 60
+    },
     "write_fallback": true,
     "hazardous_commands": [
       "phone_free_on",
@@ -441,6 +460,36 @@
   "Govee RGBIC / DreamColor Lights (segmented)": {
     "hazardous_commands": [
       "telink_ota_start"
+    ]
+  },
+  "Airthings Wave Family": {
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 300
+    }
+  },
+  "Xiaomi Mijia LYWSD03MMC Thermometer/Hygrometer": {
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 900
+    }
+  },
+  "Oral-B iO Smart Brush": {
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 60
+    }
+  },
+  "Pine64 PineTime (InfiniTime 1.16.0)": {
+    "gatt_poll": {
+      "enabled": true,
+      "interval": 900
+    }
+  },
+  "Fichero / AiYin D11 Thermal Label Printer": {
+    "hazardous_commands": [
+      "enter_update_mode",
+      "factory_reset"
     ]
   }
 }

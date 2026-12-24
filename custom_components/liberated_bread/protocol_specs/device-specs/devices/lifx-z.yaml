@@ -6,7 +6,11 @@ device:
   name: "LIFX Z"
   manufacturer: "LIFX"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "wifi"
+  category: "light"
+  category_hierarchy: ["light", "led"]
   transport: "udp"
   notes: >
     LIFX Z LED strips support the LIFX binary LAN protocol over UDP port 56700
@@ -16,12 +20,32 @@ device:
     multizone light strip; common units expose eight zones using HSBK color.
     The current schema does not have a native UDP endpoint type, so protocol
     details are captured in protocol_handler and lifx_lan_protocol.
+
+    MATTER CAVEAT: LIFX's Matter firmware rollout (Sept 2025) is eligible on
+    LCM3-edition hardware (firmware v3.x) only — the original LIFX Z (firmware
+    v2.x) is excluded — and updating to Matter DECOMMISSIONS the HomeKit/HAP
+    integration. Units that take the Matter update stop advertising
+    _hap._tcp.local., which kills the mDNS discovery signal this spec relies
+    on; discover those units by UDP broadcast GetService instead. The current
+    vendor app bundles a Matter commissioning stack (its onboarding code
+    carries a Matter path), which is the onboarding path it offers for Matter-firmware units.
   identification:
-    mdns_service_type: "_hap._tcp.local."
+    # No mdns_service_type. HomeKit accessories all advertise `_hap._tcp` — hundreds of unrelated
+    # products. It says the device speaks HomeKit, not that it is this one.
+    # The `discovery` block below still records it.
+    # The SSID prefix is the unprovisioned device announcing itself: a reset
+    # strip advertises an open AP named after the product ("LIFX Z 04A3C1").
+    # Flat here, like Wemo's, so a client watching the air for adoptable
+    # hardware reads one key per spec.
+    ssid_prefix: "LIFX"
     default_port: 56700
-    identity_keys:
-      primary: "mac"
-      display: "name"
+    # Synthetic search target for the LIFX LAN protocol. A device does not
+    # answer this over SSDP; a client emits it after a UDP GetService broadcast
+    # confirms a LIFX device, so a positive LAN probe is a vendor-specific
+    # (non-shared) match rather than the "possible" that a shared _hap._tcp
+    # sighting earns. This is the strong signal the Matter caveat needs, since
+    # Matter-firmware units drop _hap._tcp entirely.
+    ssdp_search_targets: ["lifx:udp"]
 
   discovery:
     methods:
@@ -42,33 +66,315 @@ device:
 
   setup:
     required: true
-    confidence: "low"
+    confidence: "medium"
     notes: >
-      LIFX strips must be joined to WiFi before the LAN protocol is usable. The
-      onboarding exchange itself has not been captured in this project — the
-      device hosts a temporary AP that the vendor app talks to, and the older
-      published LAN protocol had SetAccessPoint/GetAccessPoint messages that
-      are now marked deprecated. Once provisioned, control is unauthenticated
-      UDP and needs no further setup.
+      LIFX strips must be joined to WiFi before the LAN protocol is usable.
+      Unprovisioned (or factory-reset) devices host a temporary AP, and the
+      vendor app — its Wi-Fi protocol layer and onboarding processor —
+      shows TWO onboarding exchanges on it, both
+      speaking the LIFX binary protocol to the device at 172.16.0.1 port
+      56700 via the access-point message family (304-309) that the original
+      published LAN protocol documented and the current official
+      protocol.yml no longer carries. The modern flow opens a TLS-secured
+      TCP connection to that port; the legacy flow sends the same messages
+      as UDP datagrams. The legacy layouts were first transcribed from the
+      legacy public reverse-engineering documentation (magicmonkey/lifxjs
+      Protocol.md — the same class of source pywemo is for Wemo) and are
+      now confirmed byte-exact against the vendor app; neither flow has
+      been replayed against hardware by this project, hence confidence
+      medium (app-derived, not hardware-verified). During onboarding the
+      app also claims the device to the vendor cloud when the device
+      reports claim-over-softAP support: Wan.SetHost (type 209) hands it
+      the cloud broker hostname, Wan.SetAuthKey (205) a 32-byte account
+      token, and Wan.Set (202) enables the WAN uplink. Matter-firmware
+      units are instead commissioned through the Matter stack the app
+      bundles (see the device notes). Once provisioned, control is
+      unauthenticated UDP and needs no further setup.
     methods:
-      - type: "softap_http"
+      - type: "softap_udp"
+        name: "Original firmware: plaintext UDP on the setup AP"
+        role: "variant"
         verified: false
         description: >
-          Unprovisioned devices advertise their own access point named after
-          the product and serial. The vendor app joins it and hands over the
-          home network credentials. Field layout and transport for that
-          exchange are unverified here — capture required before a replacement
-          client can be written.
+          Join the device's own setup AP and drive the deprecated access-point
+          messages over UDP 56700: confirm the device answers discovery, ask
+          it to scan (GetAccessPoints), pick a network from the
+          StateAccessPoint replies, and hand over credentials
+          (SetAccessPoint with interface = STATION). The device then drops its
+          AP and joins the home network. Send requests to the subnet broadcast
+          address (255.255.255.255 works too) with unicast to gateway_ip as
+          the fallback — original firmware answers discovery sent broadcast.
+          On post-original hardware the vendor app uses the TLS TCP flow in
+          the next method instead; whether these UDP messages still answer on
+          newer firmware is untested.
         softap:
           ssid_prefix: "LIFX"
+          ssid_examples: ["LIFX Z 04A3C1", "LIFX Bulb"]
           open_network: true
+          gateway_ip: "172.16.0.1"
+          port: 56700
+          ssid_notes: >
+            Post-original devices (LIFX Z among them) advertise an OPEN AP
+            named after the product and a serial fragment. The vendor app
+            confirms it: the app supplies a passphrase only when the
+            setup SSID is exactly "LIFX Bulb" — the original 2013 bulbs,
+            whose published passphrase is "lifx1234" — and joins every other
+            LIFX-prefixed setup AP with none. open_network above therefore
+            describes the strips this spec covers, and that constant is the
+            fallback for the one older AP name.
+          port_notes: >
+            The same port as normal control: in setup mode the device is at
+            gateway_ip on its own 172.16.0.0/24 subnet.
+        payload_formats:
+          legacy_header:
+            description: >
+              The 36-byte header the legacy access-point messages ride in,
+              all little-endian. It is offset-compatible with the current
+              LAN-protocol header — size at 0, protocol at 2, message type at
+              32 — and the fields between differ but are safe to send as
+              zero: the modern source/sequence slots land where the legacy
+              format put reserved bytes, the site MAC and a timestamp, and
+              legacy firmware does not validate them.
+            fields:
+              - name: "size"
+                offset: 0
+                bytes: 2
+                description: "Total packet length, header plus payload."
+              - name: "protocol"
+                offset: 2
+                bytes: 2
+                description: >
+                  0x3400 for a broadcast/tagged request (discovery, and the
+                  setup exchange, where the target is unknown); 0x1400 when
+                  addressing one device. The same two constants the current
+                  protocol produces from its origin/tagged/addressable bits.
+              - name: "reserved_source"
+                offset: 4
+                bytes: 4
+                description: "Legacy: always 0. Current firmware reads a client-chosen source id here; 0 is accepted and answered broadcast."
+              - name: "target"
+                offset: 8
+                bytes: 8
+                description: "Device MAC (6 bytes) plus 2 zero bytes; all zero for broadcast."
+              - name: "reserved_site"
+                offset: 16
+                bytes: 6
+                description: "Legacy site/gateway MAC; zero on requests."
+              - name: "reserved_flags"
+                offset: 22
+                bytes: 2
+                description: "Legacy: always 0. Current firmware reads ack/res flags and a sequence number here; zero asks for nothing extra."
+              - name: "reserved_timestamp"
+                offset: 24
+                bytes: 8
+                description: "Legacy timestamp; send 0."
+              - name: "type"
+                offset: 32
+                bytes: 2
+                description: "Message type, e.g. 0x130 GetAccessPoints."
+              - name: "reserved_tail"
+                offset: 34
+                bytes: 2
+                description: "Always 0."
+          get_access_points:
+            description: "Type 0x130 (304). No payload. The device answers with one StateAccessPoint (0x132) message per network it can see. The full access-point family in the vendor app runs 304-309; 307-309 are documented after 306 below."
+          set_access_point:
+            description: >
+              Type 0x131 (305). Hands the device its home network. 98-byte
+              payload; strings are UTF-8, null-padded to their fixed width.
+              Layout confirmed byte-exact against the vendor app
+              (interface at 0, ssid at 1, password at 33,
+              security_protocol at 97).
+            fields:
+              - name: "interface"
+                offset: 0
+                bytes: 1
+                description: "1 = SOFT_AP, 2 = STATION. Send 2: the device's station interface is the one that joins the home network."
+              - name: "ssid"
+                offset: 1
+                bytes: 32
+                description: "Target network name, exactly as the device reported it when it came from GetAccessPoints."
+              - name: "password"
+                offset: 33
+                bytes: 64
+                description: "Plaintext passphrase. The legacy exchange has no credential encryption; the setup AP is the only transport protection."
+              - name: "security_protocol"
+                offset: 97
+                bytes: 1
+                description: "See security_protocols below. WEP networks are documented as not supported."
+          state_access_point:
+            description: >
+              Type 0x132 (306). One scan result. 38-byte payload. Layout
+              confirmed byte-exact against the vendor app.
+            fields:
+              - name: "interface"
+                offset: 0
+                bytes: 1
+              - name: "ssid"
+                offset: 1
+                bytes: 32
+                description: "UTF-8, null-padded."
+              - name: "security_protocol"
+                offset: 33
+                bytes: 1
+              - name: "strength"
+                offset: 34
+                bytes: 2
+                description: "Signal strength, little-endian."
+              - name: "channel"
+                offset: 36
+                bytes: 2
+                description: "Little-endian."
+          get_access_point:
+            description: >
+              Type 0x133 (307). Asks the device for the AP configuration
+              currently set on one interface. 1-byte payload: interface
+              (same encoding as SetAccessPoint). Present in the vendor app;
+              not in the legacy public docs.
+          state_access_point_config:
+            description: >
+              Type 0x134 (308). The device's currently configured AP, NOT a
+              scan result (that is 306 above). 66-byte payload: interface
+              (1 byte at 0), ssid (32-byte UTF-8 string at 1), passphrase
+              (32 raw bytes at 33), security_protocol (1 byte at 65).
+              Present in the vendor app; not replayed against hardware.
+          set_access_point_broadcast:
+            description: >
+              Type 0x135 (309). SetAccessPoint plus a trailing 16-byte key,
+              114-byte payload: interface (1 byte at 0), ssid (32 bytes at
+              1), password (64 bytes at 33), security_protocol (1 byte at
+              97), key (16 bytes at 98). Present in the vendor app; the
+              key's purpose is not established.
+          security_protocols:
+            description: "The SECURITY_PROTOCOL byte shared by SetAccessPoint and StateAccessPoint."
+            values:
+              "1": "OPEN"
+              "2": "WEP_PSK (documented as not supported for joining)"
+              "3": "WPA_TKIP_PSK"
+              "4": "WPA_AES_PSK"
+              "5": "WPA2_AES_PSK"
+              "6": "WPA2_TKIP_PSK"
+              "7": "WPA2_MIXED_PSK"
+            notes: >
+              When the target network never appeared in a scan (hidden SSID,
+              or a device that answers GetAccessPoints with nothing),
+              WPA2_AES_PSK (5) is the value to try first — it is what home
+              networks overwhelmingly run.
+        timing:
+          scan_collect_seconds: 5
+          scan_collect_notes: >
+            StateAccessPoint replies arrive as separate datagrams over a few
+            seconds; collect until quiet rather than after the first.
+          join_wait_seconds: 30
+          join_wait_notes: >
+            After SetAccessPoint the device reboots its radio: its AP
+            disappears and it joins the home network. There is no
+            status-poll counterpart to Wemo's GetNetworkStatus — the
+            confirmation is the device turning up on the home LAN.
+        troubleshooting:
+          - symptom: "Nothing answers discovery on the setup AP."
+            causes:
+              - "The client fell back to cellular or another interface. Pin traffic to the 172.16.0.0/24 interface."
+              - "Broadcast datagrams are being dropped. Retry unicast to 172.16.0.1."
+              - "Post-original firmware: the vendor app onboards over TLS TCP to 172.16.0.1:56700 (next method), and Matter units via its bundled Matter stack. Whether these UDP messages still answer on newer firmware is untested."
+          - symptom: "GetAccessPoints returns nothing but discovery answers."
+            causes:
+              - "Some firmware scans lazily. Ask again after a few seconds, or skip the scan and send SetAccessPoint with a manually-entered SSID and WPA2_AES_PSK."
+          - symptom: "Device never appears on the home network after SetAccessPoint."
+            causes:
+              - "Wrong passphrase, or a WEP or WPA3-only network. The legacy radio wants WPA/WPA2."
+              - "5 GHz-only SSID. The radio is 2.4 GHz."
+              - "Reset and retry; the exchange is fire-and-forget and a lost datagram fails silently."
         steps:
-          - action: "Power the strip and wait for it to advertise its setup AP."
+          - action: "Factory reset the strip (or power a new one) and wait for its setup AP."
             actor: "user"
             timeout_seconds: 60
-          - action: "Capture the vendor app's provisioning exchange over that AP."
+            expect: "An AP named with the LIFX prefix appears; the device sits at 172.16.0.1 on it."
+          - action: "Join the setup AP from the provisioning client."
+            actor: "user"
+            expect: "Client receives a 172.16.0.x address."
+          - action: "Confirm the device answers on the setup network."
             actor: "client"
-            notes: "Open gap: needed to document the credential transfer."
+            request:
+              protocol: "udp"
+              message: "GetService (type 2), broadcast to port 56700"
+            expect: "A StateService (type 3) reply from the device."
+          - action: "Ask the device what networks it can see."
+            actor: "client"
+            request:
+              protocol: "udp"
+              message: "GetAccessPoints (type 0x130)"
+            expect: "One StateAccessPoint (type 0x132) datagram per visible network; collect for scan_collect_seconds."
+            timeout_seconds: 10
+          - action: "Send the chosen network's credentials."
+            actor: "client"
+            request:
+              protocol: "udp"
+              message: "SetAccessPoint (type 0x131), interface=STATION(2), ssid, password, security_protocol from the matching scan entry"
+            expect: "No reply is guaranteed. The setup AP drops within join_wait_seconds as the device joins the home network."
+          - action: "Rejoin the home network and rediscover the device."
+            actor: "user"
+            expect: "The device answers mDNS/UDP discovery on the home LAN; see the discovery block."
+            timeout_seconds: 90
+      - type: "softap_udp"
+        name: "Later firmware: mutual-TLS TCP on the setup AP"
+        role: "variant"
+        verified: false
+        description: >
+          Modern flow, derived from the vendor app (app-derived,
+          not hardware-verified — medium confidence). After joining the
+          setup AP, the app opens a TLS-secured TCP connection to
+          172.16.0.1:56700 and drives the SAME LIFX binary access-point
+          messages (304-309, layouts above) over the stream. The TLS
+          handshake is mutual — the client presents key material bundled in
+          the app — so a third-party client cannot complete it without that
+          key material. Hardware hosting the original "LIFX Bulb" setup
+          SSID is detected by name and gets a plaintext TCP connection to
+          the same port instead. The schema has no softAP-binary-over-TCP
+          method type, so this entry rides under softap_udp, but the
+          transport here is TLS over TCP, not UDP.
+        softap:
+          ssid_prefix: "LIFX"
+          ssid_examples: ["LIFX Z 04A3C1", "LIFX Bulb"]
+          open_network: true
+          gateway_ip: "172.16.0.1"
+          port: 56700
+          port_notes: >
+            TCP on this flow, unlike the legacy method: the same 56700 port
+            number, TLS-wrapped on post-original hardware.
+        timing:
+          resend_interval_seconds: 1
+          resend_interval_notes: >
+            The app re-sends the SetAccessPoint request once a second until
+            the device drops the connection (it tears its AP down to join
+            the home network); a disconnect after at least one send is
+            treated as success. The optional cloud-claim Wan.Set is sent up
+            to five times at the same interval until acknowledged.
+        steps:
+          - action: "Factory reset the strip (or power a new one) and wait for its setup AP."
+            actor: "user"
+            timeout_seconds: 60
+            expect: "An open AP named with the LIFX prefix appears; the device sits at 172.16.0.1 on it."
+          - action: "Join the setup AP from the provisioning client."
+            actor: "user"
+            expect: "Client receives a 172.16.0.x address."
+          - action: "Open a TLS TCP connection to 172.16.0.1:56700 (mutual TLS; client key material is bundled in the vendor app)."
+            actor: "client"
+            expect: "TLS session established with the device."
+          - action: "Claim the device to the vendor cloud (only when it reports claim-over-softAP support)."
+            actor: "client"
+            request:
+              action: "Wan.SetHost (type 209: 32-byte broker hostname, then a 1-byte insecure-skip-verify flag), Wan.SetAuthKey (205: 32-byte account token), Wan.Set (202: enable the uplink) — all broadcast-targeted, over the TLS TCP stream"
+            expect: "The device acknowledges; the app repeats Wan.Set once a second (up to five sends) until acked."
+          - action: "Hand over the home network credentials."
+            actor: "client"
+            request:
+              action: "SetAccessPoint (type 305), interface=STATION(2), ssid, password, security_protocol — the same 98-byte layout as the legacy UDP method, sent over the TLS TCP stream"
+            expect: "No reply is guaranteed; the app re-sends once a second until the device drops the AP to join the home network."
+          - action: "Rejoin the home network and rediscover the device."
+            actor: "user"
+            expect: "The device answers mDNS/UDP discovery on the home LAN; see the discovery block."
+            timeout_seconds: 90
     factory_reset:
       confidence: "medium"
       effect: "Clears WiFi credentials and returns the device to its unprovisioned, AP-hosting state."
@@ -88,13 +394,44 @@ device:
         No documented in-place credential update; treat a router change as a
         reset-and-reprovision.
     credentials:
-      wifi_passphrase_protection: "unknown"
+      wifi_passphrase_protection: "plaintext"
       stored_on_device:
         - "WiFi credentials"
       issued_to_client: []
       notes: >
-        Post-setup LAN control is unauthenticated UDP on port 56700, so no
-        client credential is issued and anything on the LAN can drive the strip.
+        The legacy SetAccessPoint message carries the passphrase in plaintext;
+        the setup AP itself is the only transport protection, and on the
+        strips it is open. Post-setup LAN control is unauthenticated UDP on
+        port 56700, so no client credential is issued and anything on the LAN
+        can drive the strip.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    exclusivity:
+      single_connection: false
+      single_bond: false
+      recovery: >
+        Nothing to clear. The LAN protocol is connectionless UDP, so the LIFX
+        app, Home Assistant and any number of scripts can talk to the strip at
+        once. What does run out is throughput: LIFX's LAN documentation asks
+        clients to stay around 20 messages per second per device, and a
+        client that floods it sees dropped packets, not a refusal.
+    enter_pairing_mode:
+      required: false
+    notes: >
+      The LIFX LAN protocol has no authentication, no session and nothing
+      stored about the client: any host that reaches UDP 56700 can read and
+      set the strip, cloud or no cloud. The cloud claim made during
+      onboarding (Wan.SetAuthKey, setup notes) binds the strip to a LIFX
+      account for remote access only and does not gate the LAN. Two
+      ecosystem pairings sit alongside it and are separate from this
+      surface: HomeKit, which pairs a controller against the setup code on
+      the device or its packaging, and Matter on eligible firmware, which
+      commissions against its own printed setup code and, per the device
+      notes, removes the HomeKit pairing. Neither is needed for LAN control.
 
 protocol_handler: "lifx_lan_udp"
 
@@ -116,22 +453,148 @@ lifx_lan_protocol:
     set_color: 102
     state: 107
     set_power: 117
+  message_type_notes: >
+    set_power 117 is light-level power (LightSetPower); the device-level
+    SetPower message is 21. set_color 102 sets ALL zones at once — per-zone
+    control needs the multizone family below. Full machine-readable message
+    definitions (pkt_type, sizes, fields) are published officially in the
+    LIFX/public-protocol repo (protocol.yml) — the codegen source for a
+    lifx_lan_udp handler. Every type number here, the multizone family
+    below, and the UDP 56700 transport are confirmed byte-exact against the
+    vendor app (its protocol message-type table; its UDP transport sends to
+    port 56700).
+  multizone_messages:
+    set_color_zones: 501
+    get_color_zones: 502
+    state_zone: 503
+    get_zone_count: 504
+    state_zone_count: 505
+    state_multi_zone: 506
+    multizone_get_effect: 507
+    multizone_set_effect: 508
+    multizone_state_effect: 509
+    extended_set_color_zones: 510
+    extended_get_color_zones: 511
+    extended_state_multi_zone: 512
+
+# Control-plane wire formats, byte-exact. The lifx_lan_protocol block above
+# lists the message-type NUMBERS; this documents the LAYOUT of the 36-byte
+# header and the payloads that ride in it, so the LAN control surface is
+# implementable from this file alone (the same bar test_wemo_spec.py holds the
+# Wemo surface to). Every field is little-endian and its offset is within the
+# structure that carries it. Each message's `example` is a full datagram as
+# hex; scripts/test_lifx_spec.py transcribes each one from the field tables and
+# constants here and checks it reproduces the example, so a layout that drifts
+# from the wire fails there rather than on a strip.
+payload_formats:
+  lan_header:
+    description: >
+      The 36-byte header every LIFX LAN message begins with, all little-endian.
+      `protocol` is a bitfield: the low 12 bits are the constant 1024, bit 12
+      (addressable) is always set, and bit 13 (tagged) is set for a
+      broadcast/discovery message and clear when addressing one device — giving
+      the two constants 0x1400 (addressed) and 0x3400 (tagged/broadcast).
+      `source` is a client-chosen id echoed in replies (this project uses
+      0x4C425247, "LBRG"). In `response`, bit 0 (res_required) asks the device to
+      answer with its matching State message and bit 1 is ack_required;
+      `sequence` is echoed so a client can correlate that answer.
+    fields:
+      - {name: size, offset: 0, bytes: 2, description: "Total datagram length, header + payload."}
+      - {name: protocol, offset: 2, bytes: 2, description: "0x1400 addressed, 0x3400 tagged/broadcast."}
+      - {name: source, offset: 4, bytes: 4, description: "Client id, echoed in replies."}
+      - {name: target, offset: 8, bytes: 8, description: "Device MAC in the first 6 bytes (0 for broadcast); last 2 bytes 0."}
+      - {name: reserved_site, offset: 16, bytes: 6, description: "Zero."}
+      - {name: response, offset: 22, bytes: 1, description: "bit0 res_required, bit1 ack_required."}
+      - {name: sequence, offset: 23, bytes: 1, description: "Echoed in the reply."}
+      - {name: reserved_timestamp, offset: 24, bytes: 8, description: "Zero."}
+      - {name: type, offset: 32, bytes: 2, description: "Message type; see lifx_lan_protocol.message_types."}
+      - {name: reserved_tail, offset: 34, bytes: 2, description: "Zero."}
+  hsbk:
+    description: >
+      The 8-byte colour SetColor/State and the multizone messages carry. Each of
+      hue, saturation and brightness spans the full u16 range (hue as a fraction
+      of 360°); kelvin is 1500..9000 — the white point, meaningful when
+      saturation is 0. Offsets are within the payload that embeds it. Full red is
+      hue 0, saturation and brightness 65535, kelvin 3500.
+    fields:
+      - {name: hue, offset: 0, bytes: 2}
+      - {name: saturation, offset: 2, bytes: 2}
+      - {name: brightness, offset: 4, bytes: 2}
+      - {name: kelvin, offset: 6, bytes: 2}
+  get_service:
+    description: >
+      Type 2, no payload, sent tagged/broadcast to port 56700; every device
+      answers with a StateService. The example is the exact discovery probe:
+      sequence 0, res_required set.
+    example: "240000344752424c00000000000000000000000000000100000000000000000002000000"
+  set_power:
+    description: >
+      LightSetPower, type 117. Payload: `level` (u16, 0 off / 65535 on) then
+      `duration` (u32, milliseconds). The example turns a strip on (target
+      d0:73:d5:aa:bb:cc, sequence 3, duration 0).
+    fields:
+      - {name: level, offset: 0, bytes: 2, description: "0 off, 65535 on."}
+      - {name: duration, offset: 2, bytes: 4, description: "Transition time, ms."}
+    example: "2a0000144752424cd073d5aabbcc00000000000000000003000000000000000075000000ffff00000000"
+  set_color:
+    description: >
+      LightSetColor, type 102. Payload: one reserved byte, an HSBK colour (see
+      the hsbk format), then `duration` (u32, ms). The example sets the strip to
+      full red, sequence 7, duration 0.
+    fields:
+      - {name: reserved, offset: 0, bytes: 1}
+      - {name: color, offset: 1, bytes: 8, description: "HSBK; see the hsbk format."}
+      - {name: duration, offset: 9, bytes: 4}
+    example: "310000144752424cd073d5aabbcc00000000000000000007000000000000000066000000000000ffffffffac0d00000000"
+  set_color_zones:
+    description: >
+      SetColorZones, type 501 (multizone). Payload: start and end zone indices,
+      an HSBK colour, `duration` (u32), and `apply` (1 = apply now, 0 = buffer).
+      The example sets zone 3 to green (hue 21845) and applies it, sequence 4.
+    fields:
+      - {name: start_index, offset: 0, bytes: 1}
+      - {name: end_index, offset: 1, bytes: 1}
+      - {name: color, offset: 2, bytes: 8, description: "HSBK."}
+      - {name: duration, offset: 10, bytes: 4}
+      - {name: apply, offset: 14, bytes: 1, description: "0 buffer, 1 apply now."}
+    example: "330000144752424cd073d5aabbcc000000000000000000040000000000000000f501000003035555ffffffffac0d0000000001"
+  state:
+    description: >
+      LightState, type 107 — the reply to LightGet (101). Payload: an HSBK
+      colour, two reserved bytes, `power` (u16, 0/65535), a 32-byte UTF-8 label
+      (null-padded), then eight reserved bytes.
+    fields:
+      - {name: color, offset: 0, bytes: 8, description: "HSBK."}
+      - {name: reserved, offset: 8, bytes: 2}
+      - {name: power, offset: 10, bytes: 2, description: "0 off, 65535 on."}
+      - {name: label, offset: 12, bytes: 32, description: "UTF-8, null-padded."}
+      - {name: reserved_tail, offset: 44, bytes: 8}
+  state_multi_zone:
+    description: >
+      StateMultiZone, type 506 — a reply to GetColorZones (502). Payload: the
+      strip's total zone count, the index this batch starts at, then up to eight
+      HSBK colours (64 bytes). A strip longer than eight zones sends several,
+      keyed by zone index.
+    fields:
+      - {name: zones_count, offset: 0, bytes: 1}
+      - {name: zone_index, offset: 1, bytes: 1}
+      - {name: colors, offset: 2, bytes: 64, description: "Up to eight HSBK colours."}
 
 evidence:
   live_lan_probe:
     date: "2026-07-16"
     devices:
-      - address: "10.69.194.149"
-        mdns_service_type: "_hap._tcp"
+      - address: "192.168.1.50"
+        mdns_service_type: "_hap._tcp.local."
         hap_model: "LIFX Z"
         udp_port: 56700
-      - address: "10.69.194.151"
-        mdns_service_type: "_hap._tcp"
+      - address: "192.168.1.51"
+        mdns_service_type: "_hap._tcp.local."
         hap_model: "LIFX Z"
         udp_port: 56700
         http_port_open: 80
-      - address: "10.69.194.168"
-        mdns_service_type: "_hap._tcp"
+      - address: "192.168.1.52"
+        mdns_service_type: "_hap._tcp.local."
         hap_model: "LIFX Z"
         udp_port: 56700
 
@@ -141,13 +604,107 @@ http_endpoints:
     name: "Optional Embedded HTTP Root"
     description: "Some observed LIFX Z devices have TCP port 80 open, but LAN control is the binary UDP protocol on port 56700."
 
+commands:
+  # One invocation each, so a role map can name one. The message TYPE is not
+  # enough on its own: turn_on and turn_off are both LightSetPower and differ
+  # only by the `level` argument, which is exactly the value an entity's role
+  # map has nowhere to put. Field names and widths come from `payload_formats`
+  # above; the `lifx_lan_udp` protocol_handler builds the 36-byte header and
+  # frames these.
+  turn_on:
+    description: "Turn the strip on — LightSetPower with level at full."
+    transport: "udp"
+    action: "LightSetPower"
+    arguments:
+      level: 65535
+      duration: "{duration}"
+    parameters:
+      duration:
+        type: "uint32"
+        default: 0
+        unit: "ms"
+        description: "Fade time in milliseconds; 0 is instant."
+    notes: "Message type 117. Light-level power, not the device-level SetPower (21)."
+    verification: "confirmed"
+  turn_off:
+    description: "Turn the strip off — LightSetPower with level at zero."
+    transport: "udp"
+    action: "LightSetPower"
+    arguments:
+      level: 0
+      duration: "{duration}"
+    parameters:
+      duration:
+        type: "uint32"
+        default: 0
+        unit: "ms"
+        description: "Fade time in milliseconds; 0 is instant."
+    notes: "Message type 117."
+    verification: "confirmed"
+  set_color:
+    description: "Set every zone to one HSBK colour — LightSetColor. Per-zone control needs the multizone family (SetColorZones, 501) instead."
+    transport: "udp"
+    action: "LightSetColor"
+    arguments:
+      hue: "{hue}"
+      saturation: "{saturation}"
+      brightness: "{brightness}"
+      kelvin: "{kelvin}"
+      duration: "{duration}"
+    parameters:
+      hue:
+        type: "uint16"
+        min: 0
+        max: 65535
+        description: "Hue as a fraction of 360° across the full u16 range."
+      saturation:
+        type: "uint16"
+        min: 0
+        max: 65535
+        description: "0 is white, in which case `kelvin` sets the white point."
+      brightness:
+        type: "uint16"
+        min: 0
+        max: 65535
+      kelvin:
+        type: "uint16"
+        min: 1500
+        max: 9000
+        default: 3500
+        unit: "K"
+        description: "White point; meaningful when saturation is 0."
+      duration:
+        type: "uint32"
+        default: 0
+        unit: "ms"
+    notes: >
+      Message type 102. The payload is a reserved byte, the 8-byte HSBK, then
+      duration — see the `hsbk` and `set_color` payload formats. Full red is
+      hue 0, saturation and brightness 65535, kelvin 3500.
+    verification: "confirmed"
+
 entities:
   - platform: "light"
     name: "LIFX Z Multizone Strip"
     features: ["brightness", "color", "color_temperature"]
     state_topic: "udp://{host}:56700"
     commands:
-      turn_on: "SetPower"
-      turn_off: "SetPower"
-      set_color: "SetColor"
+      turn_on: "turn_on"
+      turn_off: "turn_off"
+      set_color: "set_color"
 
+
+helpful_urls:
+  - title: "Home Assistant LIFX integration"
+    url: "https://www.home-assistant.io/integrations/lifx/"
+    description: "HA core integration speaking the LIFX LAN binary protocol documented here (UDP 56700)."
+  - title: "LIFX Z instructions manual"
+    url: "https://www.manualslib.com/manual/2397784/Lifx-Z.html"
+    kind: "manual"
+    description: >
+      Vendor instructions for the Z light strip.
+  - title: "LIFX: Z LED strip manuals"
+    url: "https://www.lifx.com.au/pages/z-led-strip-manuals"
+    kind: "vendor_support"
+    description: >
+      Vendor manual index for the Z range.

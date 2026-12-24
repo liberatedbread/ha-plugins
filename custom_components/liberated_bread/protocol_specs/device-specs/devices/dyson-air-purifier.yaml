@@ -6,20 +6,58 @@ device:
   name: "Dyson Air Purifier"
   manufacturer: "Dyson"
   manufacturer_status: "active"
+  testing:
+    status: verified
+    detail: minimally-verified
+    notes: >
+      Partially verified live 2026-08-14. WiFi/MQTT: the machine at
+      192.168.1.50 (an F3H Pure Cool per the 2026-07-16 evidence) has TCP
+      1883 open and answers an MQTT CONNECT with no credentials with a
+      CONNACK return code 4 (bad username/password) — proving the device IS
+      the local MQTT broker and that it enforces the device-specific local
+      password exactly as this spec describes; port 8883 (TLS) is closed, so
+      the plaintext 1883 broker is the local control plane. Full topic
+      exchange was NOT exercised (the local password is printed on the
+      machine's sticker, which nobody read out). BLE: two OTHER Dyson units
+      were seen advertising over BLE the same session (see the ble block and
+      the 2026-08-14 evidence) — their vendor service and serial-as-name
+      confirm the BLE identification, but no BLE GATT session was driven.
   protocol: "wifi"
+  category: "climate"
   transport: "mqtt"
   notes: >
     Dyson connected purifiers advertise a local MQTT broker on port 1883 via
-    mDNS. The device is the broker. Local credentials are derived from the
-    device serial and WiFi password during/after pairing. Known topics are
-    scoped by serial, and local control does not require internet access after
-    pairing.
+    mDNS. The device is the broker. The local login is the device serial
+    plus a hash of the Wi-Fi password printed on its sticker (stickerless
+    models: a credential fetched from the MyDyson account) — see
+    device.pairing. Known topics are
+    scoped by product type and serial — {productType}/{serial}/status/current
+    and {productType}/{serial}/command — and local control does not require
+    internet access after pairing. The vendor app bundles 39 purifier
+    product-type configs (including letter-suffixed roots such as 438e and
+    438k) that all subscribe to the same status topics at QoS 1, so a
+    {productType} root may carry a letter suffix.
+
+    Note (2026-07): the original shenxn/libdyson and ha-dyson projects are
+    stale; the maintained continuation is libdyson-wg/libdyson-neon (PyPI
+    libdyson-neon), and Home Assistant core removed its built-in Dyson
+    integration in 2024.1.
+
+    BLE SIDE CHANNEL: Dyson machines also advertise a BLE GATT service based
+    on 2dd10010-1c37-452d-8979-d1b4a787d0a4, using the machine's SERIAL
+    NUMBER (<model>-<region>-<serial>, e.g. F6V-US-XXXXXXXX) as the BLE local
+    name, and some emit a Dyson-specific iBeacon (Apple company 0x004C,
+    proximity UUID 78f9140c-dcf8-4f5b-b49f-63ac9357c7c4). The BLE channel is
+    used by the MyDyson app for discovery and Wi-Fi onboarding, and newer
+    models expose a BLE control/state proxy; the mature local control path,
+    however, remains the local MQTT broker below. Live-observed on two units
+    2026-08-14 (see evidence). Cross-reference: this same vendor UUID is
+    catalogued as "Dyson Limited: Air purifying fan" in the Blue2thprinting
+    BLE-fingerprint dataset. GATT enumeration under this service is not yet
+    documented here (needs a bonded session on hardware).
   identification:
     mdns_service_type: "_dyson_mqtt._tcp.local."
     default_port: 1883
-    identity_keys:
-      primary: "serial"
-      display: "name"
 
   discovery:
     methods:
@@ -29,7 +67,9 @@ device:
           port: 1883
           identity_mapping:
             stable_keys:
-              - source: "hostname"
+              # serial is parsed from the mDNS instance name
+              # <productType>_<serial>._dyson_mqtt._tcp.local., not from the hostname
+              - source: "instance_name"
                 key: "serial"
             display:
               source: "name"
@@ -48,25 +88,66 @@ device:
       sticker (and the spare label in the box) is the only copy of the secret.
       Photograph it before mounting the machine somewhere awkward.
     methods:
-      - type: "softap_http"
+      - type: "softap_mqtt"
         verified: false
         description: >
           The machine hosts its own WPA-protected access point whose SSID and
           passphrase are printed on the device sticker. The app joins that AP
-          and hands over the home network credentials.
+          and provisions over MQTT, not HTTP: while on the setup AP it connects
+          to the machine's OWN local MQTT broker on port 1883 and hands over the
+          home network credentials as MQTT messages on the machine's
+          initial-connection topic. This is a broker ON the setup AP, not a
+          cloud round-trip — while joined to the credential-less DYSON- AP the
+          client has no path off-device. For air purifiers (Dyson's "EC" /
+          environmental-control machine category) the app addresses that broker
+          by the hostname devices.dyson.net, which the machine — the AP's
+          gateway and captive DNS server — resolves to itself locally; the
+          app's MQTT broker-details model describes it as a local broker on
+          the machine's own AP, and its setup-flow logging labels it the same
+          way (evidence: the app's connectivity code, in the path it takes for
+          EC-category machines). Other
+          Dyson categories (e.g. robots) instead point at the literal AP gateway
+          192.168.60.1:1883; the exact address the purifier's captive DNS
+          returns for devices.dyson.net was not captured, so gateway_ip is left
+          unset rather than guessed. No HTTP provisioning path exists in the
+          current vendor app's connection-setup code.
         softap:
           ssid_prefix: "DYSON-"
           ssid_examples: ["DYSON-XX-XXXXXXXX-475"]
           open_network: false
           passphrase_source: "Printed on the device sticker and on the spare label supplied in the box."
+          port: 1883
         steps:
           - action: "Read the product SSID and WiFi password from the sticker on the machine."
             actor: "user"
+            notes: "The setup SSID has the form DYSON-<serial segments>-<productType>; the app parses both the serial and the product type out of the SSID itself."
           - action: "Join the machine's access point."
             actor: "user"
-          - action: "Send the home network credentials to the machine."
+          - action: "Connect to the machine's local MQTT broker on the setup AP at port 1883 (EC/purifier machines address it as devices.dyson.net, resolved locally by the machine's own captive DNS; other Dyson categories use the AP gateway 192.168.60.1) and subscribe to {productType}/initialconnection/status at QoS 1."
             actor: "client"
-            notes: "Exact request layout not captured in this project; the vendor app performs this step today."
+            request:
+              protocol: "mqtt"
+              action: "subscribe {productType}/initialconnection/status"
+          - action: "Publish a JOIN-NETWORK message carrying the home network credentials to {productType}/initialconnection/command."
+            actor: "client"
+            request:
+              protocol: "mqtt"
+              action: "JOIN-NETWORK"
+              arguments:
+                - name: "ssid"
+                  required: true
+                  description: "Home network SSID."
+                - name: "password"
+                  required: true
+                  description: "Home network passphrase."
+                - name: "requestId"
+                  description: "Client-generated request identifier."
+          - action: "Publish CLOSE-ACCESS-POINT, then AUTHORISE-USER-REQUEST, to {productType}/initialconnection/command."
+            actor: "client"
+            request:
+              protocol: "mqtt"
+              action: "CLOSE-ACCESS-POINT / AUTHORISE-USER-REQUEST"
+            notes: "AUTHORISE-USER-REQUEST carries the app user id. Message order and topic are app-derived; not yet replayed against hardware."
           - action: "Rejoin the home network and confirm the machine advertises _dyson_mqtt._tcp.local."
             actor: "client"
             timeout_seconds: 120
@@ -96,78 +177,234 @@ device:
       issued_to_client:
         - "Local MQTT username — the device serial number"
         - "Local MQTT password — base64 of the SHA-512 digest of the sticker WiFi password"
+      confidence: "medium"
+      confidence_notes: >
+        App-derived, not exercised on hardware: the hash function was read
+        from the current vendor app (SHA-512 over the UTF-8 sticker password,
+        base64 of the raw digest, whitespace stripped) and matches the
+        long-published libdyson behaviour, but this project has not replayed
+        the login against a machine.
       notes: >
-        The MQTT password derivation is the published libdyson/ha-dyson
-        behaviour: hash the sticker password with SHA-512 and base64-encode the
-        raw digest. Because it is derived from a printed static secret, anyone
-        who photographs the sticker keeps local control forever — including
-        after a resale.
+        Because the local password is derived from a printed static secret,
+        anyone who photographs the sticker keeps local control forever —
+        including after a resale.
+
+  pairing:
+    required: true
+    confidence: "medium"
+    # Not a BLE concept here: the gate is the login on the machine's own
+    # MQTT broker, and the credential is fixed per unit, not issued.
+    security_mode: "app_layer"
+    bonding: "none"
+    pin:
+      source: "printed_label"
+      notes: >
+        The MQTT username is the serial number; the password is base64 of the
+        SHA-512 digest of the Wi-Fi password printed on the machine's sticker
+        and on the spare label in the box (setup.credentials, mqtt.auth).
+        Machines released from about 2020 on ship without that sticker. For
+        those the same password hash comes from the MyDyson account instead:
+        the account's device list returns it AES-encrypted under a key and IV
+        that are fixed in every open-source client (libdyson-neon, opendyson),
+        so it is the account login, not the cipher, that guards it. Per-unit
+        either way, so no value appears here.
+    exclusivity:
+      single_connection: false
+      single_bond: false
+      recovery: >
+        If a correct login is refused or times out, power-cycle the machine.
+        ha-dyson reports that the broker has a small connection pool and that
+        some models (TP07, TP09, HP07, HP09) hold dead connections open until
+        it is full, which locks every client out until a restart.
+    unpair:
+      supported: false
+      requires_factory_reset: false
+      notes: >
+        Nothing is issued, so nothing can be revoked. Every client presents
+        the same unit credential. On sticker models it is fixed at
+        manufacture, and a Wi-Fi reset clears the network but not the MQTT
+        login, so anyone who has read the sticker keeps local access after a
+        resale. Whether re-onboarding a stickerless model changes its
+        cloud-held credential has not been established.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        No button and no window. A client can log in whenever the machine is
+        on the network; knowing the sticker, or having the account, is the
+        whole proof.
+    notes: >
+      The gate is the login on the machine's own MQTT broker on TCP 1883. A
+      CONNECT without credentials was refused here with CONNACK 4 (bad
+      username or password) on a live unit, but no accepted login has been
+      replayed, so confidence is medium (libdyson-neon and ha-dyson implement
+      both credential routes). Cloud dependence differs by route. The sticker
+      route never touches the vendor. The account route needs MyDyson only
+      once, to fetch the credential, after which control is local, so owners
+      of stickerless machines should fetch and store it while the account
+      API still answers.
 
   variants:
     - model: "F3H"
       name: "Dyson Pure Cool"
       identification:
-        hostname_pattern: "F3H-*.local."
+        mdns_instance_pattern: "<productType>_F3H-*._dyson_mqtt._tcp.local."
       characteristics:
         - "Air purifier and fan with local MQTT broker."
     - model: "PE6"
-      name: "Dyson Humidify+Cool"
+      name: "Dyson Pure Hot+Cool Link"
       identification:
-        hostname_pattern: "PE6-*.local."
+        mdns_instance_pattern: "<productType>_PE6-*._dyson_mqtt._tcp.local."
       characteristics:
-        - "Air purifier, humidifier, and fan with local MQTT broker."
+        - "Air purifier, heater, and fan with local MQTT broker (product type 455)."
+        - "PREFIX CONFLICT: a 2018 capture shows PE6 with product type 455 (Pure Hot+Cool Link), while this project's own live probe below saw a PE6 unit as a Humidify+Cool. The prefix may be reused across product lines — identify by the MQTT product type, not the serial prefix alone."
 
 evidence:
   live_lan_probe:
     date: "2026-07-16"
     devices:
       - model: "F3H Pure Cool"
-        serial: "F3H-US-PFA5664A"
-        address: "10.69.194.164"
-        mdns_service_type: "_dyson_mqtt._tcp"
+        serial: "F3H-US-XXXXXXXX"
+        address: "192.168.1.50"
+        mdns_service_type: "_dyson_mqtt._tcp.local."
         port: 1883
       - model: "PE6 Humidify+Cool"
-        serial: "PE6-US-KDA2129A"
-        address: "10.69.194.165"
-        mdns_service_type: "_dyson_mqtt._tcp"
+        serial: "PE6-US-XXXXXXXX"
+        address: "192.168.1.51"
+        mdns_service_type: "_dyson_mqtt._tcp.local."
         port: 1883
+  live_probe_2026_08_14:
+    date: "2026-08-14"
+    wifi_mqtt:
+      address: "192.168.1.50"
+      model: "F3H Pure Cool (per 2026-07-16 probe)"
+      observation: >
+        TCP 1883 open, 8883 closed; MQTT CONNECT without credentials returned
+        CONNACK rc=4 (bad user/pass) — the device is the broker and enforces
+        the local password. No mDNS _dyson_mqtt answer was seen in this
+        session's browse (the machine may suppress it when idle), but the
+        broker was reachable directly.
+    ble:
+      note: >
+        Two Dyson machines were simultaneously discoverable over BLE (adapter
+        scan), advertising the Dyson vendor GATT service
+        2dd10010-1c37-452d-8979-d1b4a787d0a4 with their SERIAL NUMBER as the
+        BLE local name — units "F6V-US-XXXXXXXX" (random addr, also emitting a
+        Dyson iBeacon: proximity UUID 78f9140c-dcf8-4f5b-b49f-63ac9357c7c4,
+        major/minor 0) and "E5V/E5R-US-XXXXXXXX". No GATT session was driven.
+        See the ble block for what the service is for.
+
+mqtt:
+  # The broker speaks plaintext MQTT on 1883; 8883 (TLS) is closed (verified
+  # live 2026-08-14). Declared so a consumer picks the plaintext connector from
+  # the spec rather than inferring it from the port number.
+  transport_security: "plaintext"
+  auth:
+    # A readings-only device: no command names the broker login via a
+    # `credential:` parameter, so declare it here — otherwise the app has no
+    # credentials card and the readings stay unknown. The login is REQUIRED
+    # (CONNACK 4 on a bad username/password, verified live 2026-08-14); the
+    # client id is arbitrary (the broker accepts any).
+    client_id: "generated"
+    credentials:
+      - name: "username"
+        description: >
+          The device serial number, printed on the machine's sticker (it is also
+          the Wi-Fi/BLE name, e.g. F6V-US-XXXXXXXX).
+      - name: "password"
+        description: >
+          The Wi-Fi password printed on the machine's sticker. Enter it as
+          printed — the client derives the local MQTT password from it (base64
+          of its SHA-512 digest).
+        derivation: "base64_sha512"
 
 mqtt_topics:
-  - topic: "{serial}/status/current"
+  - topic: "{productType}/{serial}/status/current"
     name: "Current Status"
     direction: "subscribe"
-    description: "State reports including fan mode, oscillation, air quality, filter state, temperature, humidity, and device mode."
-    qos: 0
+    description: "State reports including fan mode, oscillation, air quality, filter state, temperature, humidity, and device mode. Example: 438/F3H-US-XXXXXXXX/status/current."
+    qos: 1
+    confidence: "medium"
+    confidence_notes: >
+      The topic itself is long-established and matches this project's
+      live-probed machines; the QoS 1 subscription is app-derived (the
+      vendor app's bundled per-product-type configs), not observed on the
+      wire.
     payload_format:
       encoding: "json"
-  - topic: "{serial}/status/connection"
+  - topic: "{productType}/{serial}/status/connection"
     name: "Connection Status"
     direction: "subscribe"
-    description: "Local MQTT connection and device availability status."
-    qos: 0
+    description: "Connection announcements: the machine publishes a HELLO message (protocol version, serial number, firmware and hardware versions, reset source) here when it connects. The app subscribes at QoS 1 in all 39 bundled purifier product-type configs."
+    qos: 1
+    confidence: "medium"
+    confidence_notes: >
+      App-derived (vendor app subscription lists and its HELLO message
+      model), not yet captured from hardware. Older revisions of this spec
+      carried this topic without the {productType}/ prefix and marked it
+      unverified; the prefixed form is what the app subscribes to.
     payload_format:
       encoding: "json"
-  - topic: "{serial}/command"
+  - topic: "{productType}/{serial}/status/software"
+    name: "Software Update Status"
+    direction: "subscribe"
+    description: "Firmware update progress: the machine publishes an UPGRADING-SOFTWARE message (state, code) here during an update. Subscribed at QoS 1 in the app's bundled purifier configs."
+    qos: 1
+    confidence: "medium"
+    confidence_notes: "App-derived (bundled configs and the vendor app's message model), not captured from hardware."
+    payload_format:
+      encoding: "json"
+  - topic: "{productType}/{serial}/status/faults"
+    name: "Faults"
+    direction: "subscribe"
+    description: "Machine fault reports. Subscribed at QoS 1 in the app's bundled purifier configs, which also ship per-product-type fault catalogues."
+    qos: 1
+    confidence: "medium"
+    confidence_notes: "App-derived (bundled configs), not captured from hardware."
+    payload_format:
+      encoding: "json"
+  - topic: "{productType}/{serial}/command"
     name: "Command"
     direction: "publish"
-    description: "Command topic for mode, power, fan speed, oscillation, auto mode, and humidifier controls."
+    description: "Command topic for mode, power, fan speed, oscillation, auto mode, and humidifier controls. Messages are a JSON envelope {msg, time, mode-reason, ...}: state changes use msg STATE-SET with a data map of state keys to new values; REQUEST-CURRENT-STATE asks the machine to republish its status."
     qos: 0
+    confidence: "medium"
+    confidence_notes: >
+      The STATE-SET envelope is app-derived (vendor app message models),
+      not captured from hardware; the publish QoS is unconfirmed.
     payload_format:
       encoding: "json"
 
 entities:
   - platform: "fan"
     name: "Purifier Fan"
-    state_topic: "{serial}/status/current"
-    commands:
-      turn_on: "{serial}/command"
-      turn_off: "{serial}/command"
-      set_percentage: "{serial}/command"
-      set_oscillating: "{serial}/command"
+    state_topic: "{productType}/{serial}/status/current"
+    notes: >
+      NO COMMAND BINDINGS, recorded rather than guessed. An earlier revision
+      bound turn_on / turn_off / set_percentage / set_oscillating, all four
+      to the same "{productType}/{serial}/command" MQTT topic — a topic is
+      not a command, and on this device every command is that one topic with
+      the direction living in the STATE-SET payload. Which state keys carry
+      power, speed and oscillation was never recovered, so the four roles
+      were indistinguishable and a consumer could not turn this fan on from
+      the spec alone; the role map was deleted as the honest state rather
+      than left pointing at prose. Do not fill commands in from another
+      Dyson generation: the key names differ across product types. Capture a
+      STATE-SET publish from the app for this productType and add discrete
+      commands whose arguments are already chosen, the way spec-format.md
+      describes — then re-bind the roles to them.
   - platform: "sensor"
     name: "Air Quality"
-    state_topic: "{serial}/status/current"
+    state_topic: "{productType}/{serial}/status/current"
   - platform: "sensor"
     name: "Filter Life"
-    state_topic: "{serial}/status/current"
+    state_topic: "{productType}/{serial}/status/current"
 
+helpful_urls:
+  - url: "https://www.home-assistant.io/integrations/dyson/"
+    title: "Home Assistant Dyson integration"
+    description: "HA core integration speaking this same local MQTT protocol to Dyson purifiers/fans once device credentials are known."
+  - title: "Dyson Pure Cool tower operating manual (PDF, vendor-hosted)"
+    url: "https://www.dyson.com/content/dam/dyson/maintenance/user-guides/en_anz/air-treatment/ANZ_Pure_Cool_Tower_OPMAN.pdf"
+    kind: "manual"
+    description: >
+      Vendor manual for the tower form factor this spec's exemplar belongs to.

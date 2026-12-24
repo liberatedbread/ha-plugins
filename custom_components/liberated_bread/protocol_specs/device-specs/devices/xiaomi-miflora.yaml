@@ -294,6 +294,7 @@ services:
             length: 8
             name: "firmware_version"
             type: "string"
+            role: "identity"
 
       - uuid: "00001a10-0000-1000-8000-00805f9b34fb"
         name: "History Control"
@@ -355,6 +356,7 @@ services:
             type: "uint32"
             unit: "s"
             endianness: "little"
+            role: "timestamp"
 
   - uuid: "0000fef5-0000-1000-8000-00805f9b34fb"
     name: "Dialog SUOTA Service"

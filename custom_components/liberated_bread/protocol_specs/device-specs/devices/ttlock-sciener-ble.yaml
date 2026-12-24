@@ -33,21 +33,26 @@ device:
     of OEMs (generic "S2xx" smart deadbolts, padlocks, cabinet locks). Sciener is
     active and ships a closed Android/iOS SDK and a cloud, but does NOT publish
     the BLE wire protocol; the community has partially reverse-engineered it.
-    Local control is possible: the cloud is only for key/passcode issuance, and
-    once a client holds the lock's per-lock credential set it can lock and
-    unlock over BLE offline. That set is more than the AES key (reported, from
-    roquerodrigo/ha-ttlock-ble's account-free manual-key path): the lock MAC,
-    the 16-byte AES key, the numeric unlock key (as issued at initialisation,
-    not the obfuscated form the vendor cloud returns), an optional numeric
-    admin passcode, and the five frame-header values below. Lock/unlock needs
-    no admin passcode, but passcode management and the sound setting do, and a
+    Local control is possible once a client holds the lock's per-lock credential
+    set. In the inspected V3 stock-app flow, the lock returns the per-lock AES
+    value, the app creates the numeric admin/unlock values locally, and cloud
+    binding follows. The full app may first obtain a vendor token from
+    cloud-cached CID state, so this is not a universal cloud-free initialization
+    claim. Whether the returned AES value is fresh or preloaded, and whether
+    reset/reinitialization rotates it, remain unknown.
+
+    The reduced roquerodrigo/ha-ttlock-ble manual-key path consumes the lock MAC,
+    16-byte AES key, decoded numeric unlockKey, optional decoded numeric adminPs,
+    and the five frame-header values below. Basic actuation needs no admin
+    passcode, but passcode management and the sound setting do, and a
     hand-entered key often lacks it -- so basic actuation working is not proof
-    that admin features will. The cloud's other per-key fields (user id,
-    validity window) never reach the wire: that integration sends its
-    user-time check with a zeroed user id and the firmware's permanent-key
-    date values. The same integration offers Schlage Breeze accounts as a
-    second TTLock-platform app at sign-in; that does not establish that every
-    Breeze lock works on the manual-key path.
+    that admin features will. That client's zero uid/lockFlagPos and permanent
+    date defaults are reduced-client choices, not universal protocol rules.
+    Preserve the original encoded fields, decoded numeric values, identity,
+    validity, timezone and admin metadata as protocol_details.owner_archival
+    says. The same integration offers Schlage Breeze accounts as a second
+    TTLock-platform app at sign-in; that does not establish that every Breeze
+    lock works on the manual-key path.
 
     GATT: command writes on characteristic 0000fff2 (write-without-response),
     status notifications on 0000fff4; battery is the standard 0x2A19 under 0x180F.
@@ -70,8 +75,8 @@ device:
 
     CRYPTO: data is AES/CBC/PKCS5, 16-byte blocks, with the IV equal to the key
     (16 bytes). A pre-AES XOR obfuscation is applied per byte using a 256-entry
-    CRC table. Encryption is confirmed for protocol 5 / sub-version 3; the AES
-    key (aesKeyArray) is retrieved from the lock after successful pairing (it is
+    CRC table. Encryption is confirmed for protocol 5 / sub-version 3; the per-lock
+    16-byte AES key is retrieved from the lock after successful pairing (it is
     NOT one global constant). Auth is a custom multi-packet key exchange, not
     standard BLE bonding.
 
@@ -104,6 +109,19 @@ device:
       established here. Older/plaintext BLE protocol variants are also weakly
       protected per the RE work.
     advisory_url: "https://nv1t.github.io/blog/the-weired-ble-lock/"
+
+  safety_advisory:
+    severity: "warning"
+    summary: "Lock and unlock move a real deadbolt, padlock shackle or cabinet latch. Send each as one deliberate, attended action, never from discovery, automation or a timeout retry."
+    detail: >
+      This family is rebadged by hundreds of OEMs and the frame-header values
+      differ per lock, so confirm the lock's advertised protocol type,
+      sub-version and scene match before sending anything. Keep a person at
+      the door with a key, passcode or another independent way in, send one
+      operation and wait for its response and the following state before
+      reporting a new state. A lock that never answers, a timeout or an
+      error is not permission to resend. The AES key and unlock key open the
+      lock on their own, so store them like a house key and never log them.
 
   identification:
     local_name_prefix: "S2"
@@ -148,19 +166,21 @@ device:
     required: false
     confidence: "medium"
     notes: >
-      Pairing is done through the TTLock app, which registers the lock to a cloud
-      account and provisions the per-lock AES key material; passcodes/eKeys are
-      issued through the cloud but can be used offline. A third-party client needs
-      the lock's aesKeyArray and unlock key (from a successful pairing; plus the
-      admin passcode for admin operations) to drive it locally. A lock that was
-      initialised locally can be driven with those values alone and no TTLock
-      account (ha-ttlock-ble's manual-key path, reported); that path accepts
-      the output of an initialisation, it does not perform one.
+      In the inspected V3 stock-app flow, the lock returns the per-lock AES
+      value and the app creates the numeric admin/unlock values locally; cloud
+      account binding follows. The full app may first obtain a vendor token
+      from cloud-cached CID state, so universal cloud-free initialization is
+      not claimed. Passcodes/eKeys issued through the cloud can be used offline.
+      A third-party client needs the per-lock credential set (plus admin
+      material for admin operations) to drive an already initialized lock
+      locally. The reduced ha-ttlock-ble manual-key path accepts the output of
+      a prior initialization; it does not perform one or establish that its
+      zero/default metadata choices are universal.
     methods:
       - type: "ble_direct"
         verified: false
         description: >
-          Pair with the lock to obtain its per-lock AES key (aesKeyArray), then
+          Pair with the lock to obtain its per-lock 16-byte AES key, then
           connect, subscribe to notify char 0000fff4, and write 7F 5A-framed,
           AES-CBC-encrypted commands to 0000fff2.
         ble:
@@ -174,11 +194,13 @@ device:
       applicable: true
       confidence: medium
       effect: >
-        Returns the lock to factory state: the account binding and the per-lock
-        AES key are cleared, along with enrolled passcodes and fingerprints,
-        and the lock reverts to its default master passcode. Any client holding
-        the old key stops working and the lock must be added to an account
-        again to issue a new one.
+        Returns the lock to factory state: account binding and enrolled
+        passcodes/fingerprints are cleared, and the lock reverts to its default
+        master passcode. Treat prior client credentials as unusable and
+        re-enroll the lock. Whether reset/reinitialization generates a fresh AES
+        value, returns a preloaded one, or rotates it at all is unknown; archive
+        the resulting credential record rather than assuming either reuse or
+        rotation without a hardware capture.
       description: >
         The TTLock/Sciener platform is sold under dozens of OEM names and the
         control layout differs between them, so identify which of these two
@@ -234,19 +256,21 @@ device:
     credentials:
       wifi_passphrase_protection: not_applicable
       stored_on_device:
-        - "Per-lock AES key (aesKeyArray), provisioned at pairing"
+        - "Per-lock AES value returned by the lock during V3 initialization; reset/reinitialization rotation unknown"
         - "Issued passcodes / eKeys"
       issued_to_client:
-        - "The per-lock AES key (after successful pairing)"
-        - "The numeric unlock key, needed for lock/unlock"
-        - "The numeric admin passcode (admin key holders only), needed for passcode/fingerprint/card management and settings"
+        - "The lock-returned per-lock AES key after successful initialization"
+        - "Original encoded lockKey/adminPwd fields and, where decoded, numeric unlockKey/adminPs values"
+        - "uid, lockFlagPos, lockVersion, validity/timezone/userType and admin metadata where available; see protocol_details.owner_archival"
       notes: >
-        The per-lock AES key gates control; it is provisioned at pairing (not a
-        global constant). Lock/unlock also needs the unlock key, and admin
-        operations the admin passcode (ha-ttlock-ble's manual-key form,
-        reported). All three are live per-lock secrets: keep them out of logs,
-        diagnostics and examples. There is no Wi-Fi on the lock itself (a separate TTLock
-        Wi-Fi gateway exists). See the security_advisory: the cloud that issues
+        The per-lock AES key gates control and is not a global constant. The
+        reduced manual client also needs decoded numeric values for basic and
+        admin operations, but its zero/default metadata choices are not
+        universal. Preserve both original encoded fields and decoded numeric
+        values, plus identity, validity, timezone and admin material, as live
+        owner secrets: keep them out of logs, diagnostics and examples. There
+        is no Wi-Fi on the lock itself (a separate TTLock Wi-Fi gateway
+        exists). See the security_advisory: the cloud that redistributes
         keys/passcodes has had severe public flaws.
 
   pairing:
@@ -300,31 +324,33 @@ device:
       notes: >
         Removing the admin is a reset: the stock app's delete sends the
         lock's reset command over BLE, and ttlock-sdk-js's reset does the
-        same — the lock returns to setting mode with its AES key, admin,
-        passcodes and fingerprints gone. Revoking a non-admin eKey is a
-        cloud-side operation in the vendor's account system rather than
-        anything a local client can do on the lock.
+        same — the lock returns to setting mode with admin, passcodes and
+        fingerprints gone. Treat prior AES credentials as unusable, but do not
+        assume reset/reinitialization rotates the AES value without a hardware
+        capture. Revoking a non-admin eKey is a cloud-side operation in the
+        vendor's account system rather than anything a local client can do on
+        the lock.
     notes: >
       Authentication is a custom multi-packet exchange rather than BLE
       bonding, so nothing appears in the operating system's Bluetooth
-      settings. Initialising a factory-state lock fetches an AES key the
-      lock itself generates and registers the client as admin with
-      credentials the client chooses; every later command is encrypted with
-      that key. No cloud is needed for this: ttlock-sdk-js (the basis of a
-      Home Assistant add-on) initialises, locks and unlocks V3-protocol
-      locks entirely over BLE, though its author reports initialisation
-      sometimes fails and has to be repeated. Treat that add-on
-      (kind3r/hass-addons) as historical evidence, not a maintained base: its
-      README says the author cannot maintain it, citing differently-behaving
-      TTLock variants and unstable BLE, and its last commit is 2022-07-26.
-      The maintained roquerodrigo/ha-ttlock-ble does not initialise locks; it
-      consumes keys from the vendor cloud or from a prior local
-      initialisation. The vendor cloud matters only in the stock app's world, where it
-      stores the lock data after pairing and issues eKeys and passcodes to
-      other users. Possession of the lock is the authorisation — whoever
-      initialises it first owns it — which is why a reset lock should not
-      be left on a door. The key is per-lock and belongs to its owner, so no
-      value appears here.
+      settings. In the inspected V3 stock-app flow, the lock returns the
+      per-lock AES value, the app creates numeric admin/unlock values locally,
+      and cloud binding follows. The full app may first obtain a vendor token
+      from cloud-cached CID state, so no universal cloud-free initialization
+      is claimed. ttlock-sdk-js (the basis of a Home Assistant add-on) reports
+      local V3 initialization, but its author reports initialization sometimes
+      fails and has to be repeated. Treat that add-on (kind3r/hass-addons) as
+      historical evidence, not a maintained base: its README says the author
+      cannot maintain it, citing differently-behaving TTLock variants and
+      unstable BLE, and its last commit is 2022-07-26. The maintained
+      roquerodrigo/ha-ttlock-ble does not initialise locks; it consumes keys
+      from the vendor cloud or a prior local initialization, and its reduced
+      zero/default metadata choices are not universal. The stock cloud stores
+      lock data after local initialization and issues eKeys/passcodes to other
+      users. Possession of the lock is the authorisation — whoever initialises
+      it first owns it — which is why a reset lock should not be left on a
+      door. The key is per-lock and belongs to its owner, so no value appears
+      here.
 features:
   - type: "firmware_update"
     dfu:
@@ -364,6 +390,41 @@ features:
         closed SDK also exposes a DFU feature. A replacement client should
         recognise the service and leave it alone: a failed update on a lock
         can strand the door.
+
+protocol_details:
+  credential_provenance:
+    verification: "reported"
+    scope: "Inspected V3 stock-app flow; static evidence only, with no lock, account, cloud transaction or BLE initialization run by this project."
+    aes: "The lock returns the per-lock AES value during initialization. The evidence does not establish whether it was generated on demand or was already stored on the lock."
+    numeric_values: "The stock app creates the numeric admin and unlock values locally after receiving the AES value; those initial numeric values are not cloud-generated."
+    cloud_sequence: "Cloud binding follows local initialization and persistence of the credential record. The bind upload is not the source of the initial AES or numeric values."
+    vendor_token_boundary: "The full app may obtain a vendor token from cloud-cached CID state before initialization. This is not a universal cloud-free initialization claim; fallback token behavior does not prove acceptance by every lock."
+    rotation: "Unknown whether factory reset/reinitialization returns the same, a preloaded, or a fresh AES value; no captured reset/reinitialize cycle establishes rotation."
+  owner_archival:
+    verification: "reported"
+    purpose: "Sensitive owner backup and migration metadata, not an initialization/rekey recipe or a measured universal minimum for every lock and operation."
+    original_encoded_fields:
+      - "Complete original lock-data/cloud key record where available; do not reduce the archive to only the fields listed here."
+      - "aesKeyStr in its original encoded/separated-hex representation."
+      - "lockKey: original encoded numeric unlock field; a single Base64 decode is not the complete decoding."
+      - "adminPwd: original encoded numeric admin field, where available."
+      - "pwdInfo, noKeyPwd, deletePwd and related passcode/recovery material where available."
+    decoded_numeric_values:
+      - "unlockKey: correctly decoded decimal numeric value used by the reduced manual client."
+      - "adminPs: correctly decoded decimal numeric admin value for admin-capable operations, where available."
+    identity_and_state:
+      - "lockMac and the complete lockVersion record: protocolType, protocolVersion, scene, groupId and orgId."
+      - "uid and lockFlagPos; preserve their current values rather than assuming zero, especially after an eKey reset."
+      - "userType and cloud key/lock identifiers as archival metadata, without claiming the reduced BLE path needs every identifier."
+    validity_and_timezone:
+      - "Original validity start/end fields and their encodings, including permanent/shared/time-limited key metadata."
+      - "Timezone offset/zone metadata needed for official-SDK time semantics."
+    admin_material:
+      - "adminPwd in original encoded form and adminPs decoded where available; admin operations may require both admin and unlock material."
+      - "noKeyPwd, deletePwd, pwdInfo and other model-specific admin/passcode records where available."
+    encoding_note: "Preserve both original and decoded forms. The numeric-field wrapper is Base64 around a decimal-byte representation of codec-transformed bytes, not plain Base64 text; AES text also has source/client-specific hex formatting."
+    reduced_client_limits: "The reduced manual client defaults uid and lockFlagPos to zero and uses permanent-date defaults; those choices are not universal protocol rules. Its reduced user-time path does not honor imported validity dates, so archival completeness is not a tested time-limited-key recipe."
+    sensitivity: "All encoded/decoded keys, numeric admin/unlock values and complete records are live owner secrets. Store encrypted, never log or publish them, and use only placeholders in examples."
 
 services:
   - uuid: "00001910-0000-1000-8000-00805f9b34fb"
@@ -453,6 +514,9 @@ helpful_urls:
     description: "Maintained Home Assistant integration: local BLE lock/unlock, state, battery and push events from cloud-downloaded or hand-entered per-lock keys."
 
 remaining_unknowns:
+  - "Whether factory reset/reinitialization returns the same, a preloaded, or a fresh per-lock AES value; resolving rotation needs captured cycles on a sacrificial lock."
+  - "Which factory-state locks require cloud-supplied CID vendor-token state before initialization, and which accept fallback behavior; no universal cloud-free route is established."
+  - "Which previously reset/shared/time-limited keys reject the reduced client's zero uid/lockFlagPos or permanent-date defaults; preserving metadata does not make that client honor validity."
   - "Account-free initialisation of an arbitrary factory-state lock by a maintained tool: ttlock-sdk-js reports it for V3 locks, but the add-on built on it says it is unmaintained; ha-ttlock-ble only consumes keys from a prior initialisation."
   - "Byte offsets of the advertised state (bolt position, battery, records-pending, protocol header values, MAC); they live in the ttlock-ble SDK, which was not inspected."
   - "Whether manufacturer ID 773 (0x0305) is really protocol type 5 / sub-version 3 in the company-ID slot, and what non-V3 locks advertise there."
@@ -501,8 +565,12 @@ evidence:
       sha256: "e7fcf00aa7c37f80d24e992f6a532090eb357802c686e4c7cbac6a4bd5764f41"
       obtained_via: "third-party APK mirror (XAPK), 2026-09"
       description: >
-        Official app, read 2026-11-11 for the firmware path only: update
-        metadata is requested per lock (lock ID plus model, hardware and
-        firmware revisions) and the image is downloaded from the URL returned,
-        so there is no reusable public image link. No update metadata was
-        requested and no DFU command sent. The sha256 is of the XAPK bundle.
+        Official app firmware path read 2026-11-11; V3 credential establishment
+        reviewed 2026-11-29 and independently second-passed on 2026-11-30. The
+        derived facts are that the lock returns the per-lock AES value, the app
+        creates numeric admin/unlock values locally, cloud binding follows, and
+        cloud-cached CID state may supply a vendor token first. Owner-archival
+        and reduced-client limits are reported, not hardware-verified. Update
+        metadata is requested per lock, so there is no reusable public image
+        link. No lock, account, cloud transaction, initialization or DFU command
+        was run. The sha256 is of the XAPK bundle.

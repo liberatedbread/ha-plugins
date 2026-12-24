@@ -704,6 +704,7 @@ protocol_details:
 entities:
   - platform: "switch"
     name: "Power"
+    key: "power"
     state_characteristic: "00005601-d102-11e1-9b23-00025b005aa5"
     commands:
       turn_on: "power_on"

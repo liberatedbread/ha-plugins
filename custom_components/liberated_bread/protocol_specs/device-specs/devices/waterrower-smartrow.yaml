@@ -192,7 +192,7 @@ services:
           clear means Stroke Rate/Count are present and the record is final;
           set means those fields are absent and more fragments follow.
         format:
-          - {offset: 0, length: 2, name: "flags", type: "uint16", endianness: "little", notes: "Bits 1-12 determine optional fields; bit 0 is inverted More Data; bits 13-15 reserved."}
+          - {offset: 0, length: 2, name: "flags", type: "uint16", endianness: "little", role: "framing", notes: "Bits 1-12 determine optional fields; bit 0 is inverted More Data; bits 13-15 reserved."}
 
   - uuid: "0000180f-0000-1000-8000-00805f9b34fb"
     name: "Battery Service (ComModule, when exposed)"

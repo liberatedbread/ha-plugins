@@ -731,9 +731,9 @@ entities:
       is_on: "state.on"
       brightness: "state.bri"
     commands:
-      turn_on: "/api/{username}/lights/{id}/state"
-      turn_off: "/api/{username}/lights/{id}/state"
-      set_brightness: "/api/{username}/lights/{id}/state"
+      turn_on: "light_turn_on"
+      turn_off: "light_turn_off"
+      set_brightness: "light_set_brightness"
     notes: >
       One entity, stamped out per light. The Lights endpoint answers a JSON
       object keyed by light id, so enumeration and every child's state ride

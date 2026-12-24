@@ -221,9 +221,9 @@ services:
           Do not decode absent electrical fields from a shorter record.
         format:
           - {offset: 0, length: 1, name: "battery_percent", type: "uint8", unit: "%", device_class: "battery"}
-          - {offset: 1, length: 2, name: "remaining_brushing_seconds", type: "uint16", endianness: "little", unit: "s", device_class: "duration", notes: "0xffff unavailable; zero is unavailable only on protocol 6."}
+          - {offset: 1, length: 2, name: "remaining_brushing_seconds", type: "uint16", endianness: "little", unit: "s", device_class: "duration", no_reading: {values: {65535: "unavailable"}}, notes: "0xffff unavailable; zero is unavailable only on protocol 6."}
           - {offset: 3, length: 2, name: "battery_millivolts", type: "uint16", endianness: "little", unit: "mV", device_class: "voltage"}
-          - {offset: 5, length: 2, name: "battery_current", type: "int16", endianness: "little", unit: "mA", device_class: "current", notes: "Signed; -1 unavailable."}
+          - {offset: 5, length: 2, name: "battery_current", type: "int16", endianness: "little", unit: "mA", device_class: "current", no_reading: {values: {-1: "unavailable"}}, notes: "Signed; -1 unavailable."}
           - {offset: 7, length: 1, name: "battery_temperature", type: "int8", unit: "C", device_class: "temperature"}
       - uuid: "a0f0ff06-5047-4d53-8208-4f72616c2d42"
         name: ButtonState
@@ -276,7 +276,7 @@ services:
         properties: ["read", "write"]
         description: Real-time clock, little-endian u32 seconds since 2000-01-01 00:00:00 UTC (Unix seconds minus 946684800)
         format:
-          - {offset: 0, length: 4, name: "rtc_seconds", type: "uint32", endianness: "little", unit: "s", value_offset: 946684800, notes: "Decoded Unix time = raw little-endian seconds + 946684800."}
+          - {offset: 0, length: 4, name: "rtc_seconds", type: "uint32", endianness: "little", role: "timestamp", unit: "s", value_offset: 946684800, notes: "Decoded Unix time = raw little-endian seconds + 946684800."}
       - uuid: "a0f0ff23-5047-4d53-8208-4f72616c2d42"
         name: Timezone
         properties: ["write"]

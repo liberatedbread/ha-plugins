@@ -8,6 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from ..ble.manager import LiberatedBreadManager
 from ..wifi.manager import LiberatedBreadWifiManager
 from .base import LiberatedBreadEntity
+from .wifi_base import LiberatedBreadWifiEntity
 
 
 async def async_setup_entry_entities(
@@ -16,7 +17,12 @@ async def async_setup_entry_entities(
 ) -> None:
     """Create button entities from spec declarations."""
     if isinstance(manager, LiberatedBreadWifiManager):
-        # No bundled Wi-Fi spec declares a button yet.
+        async_add_entities(
+            LiberatedBreadWifiButtonEntity(manager, entity_def, device_id)
+            for device_id, device in manager.devices.items()
+            for entity_def in device.entities
+            if entity_def.platform == "button" and entity_def.commands.get("press")
+        )
         return
     async_add_entities(
         LiberatedBreadButtonEntity(address, device.name, device.spec, entity_def, manager)
@@ -33,3 +39,11 @@ class LiberatedBreadButtonEntity(LiberatedBreadEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Send the button's command."""
         await self.async_send_role("press")
+
+
+class LiberatedBreadWifiButtonEntity(LiberatedBreadWifiEntity, ButtonEntity):
+    """Spec-driven Wi-Fi button entity."""
+
+    async def async_press(self) -> None:
+        """Send the button's command."""
+        await self._manager.execute_command(self._entity_def, "press")

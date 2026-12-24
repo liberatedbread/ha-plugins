@@ -6,10 +6,14 @@
 #         (iso9141/K-line and iso15765/CAN) sharing identical command
 #         semantics.
 #
-#         RomRaider commit: cloned 2026-07-28 (HEAD of main)
-#         SubaruDefs: 700+ ROM definition files, cloned 2026-07-28
-#         FreeSSM: also cloned but source is Visual Basic .NET (not
-#         yet decompiled — RomRaider is the primary reference)
+#         RomRaider commit: cloned 2026-07-28 (HEAD of master; verified
+#         current against upstream 2026-07-31)
+#         SubaruDefs: 671 ROM definition XML files, cloned 2026-07-28.
+#         The repo is frozen (HEAD 2012-08-20) — current defs are
+#         distributed via romraider.com forum attachments.
+#         FreeSSM: independent C++/Qt open-source implementation
+#         (github.com/Comer352L/FreeSSM), used as a cross-check. No
+#         FreeSSM copy was available in the research store.
 #
 #         Confidence: VERY HIGH for the protocol layer. Every byte of
 #         the SSM command set is traceable to RomRaider's source.
@@ -24,7 +28,10 @@ device:
   name: "Subaru Impreza / WRX / STi"
   manufacturer: "Subaru Corporation"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "obd2"
+  category: "vehicle"
   notes: >
     Subaru uses SSM (Subaru Select Monitor), a proprietary diagnostic protocol
     layered on top of either ISO 9141-2 K-line (2002–2007) or ISO 15765-4 CAN
@@ -41,8 +48,14 @@ device:
       Dest addresses: 0x10=engine, 0x18=transmission, 0x30=ABS.
 
     CAN (2008+) — 500 kbps, 11-bit IDs:
-      Request:  CAN ID = 0x7E0 + (dest_addr - 0x10) → [ID_hi, ID_lo, COMMAND, payload...]
-      Response: CAN ID = 0x7E8 + (dest_addr - 0x10) → [ID_hi, ID_lo, RESPONSE, payload...]
+      Request/response IDs are per-ECU and listed in the `ecus` block below
+      (engine 0x7E0/0x7E8, transmission 0x7E1/0x7E9, ABS 0x7E3/0x7EB) — the
+      standard ISO 15765-4 diagnostic pairs, response = request + 8. Do NOT
+      compute them from the K-line dest address: those addresses (0x10, 0x18,
+      0x30) are not contiguous, so an earlier "0x7E0 + (dest - 0x10)" formula
+      here was wrong — it mapped the transmission onto 0x7E8 (the engine's
+      response ID) and the ABS onto 0x800. Payload after the ID is
+      [COMMAND, payload...] on request, [RESPONSE, payload...] on reply.
       No SSM header, no checksum — handled by CAN CRC.
 
     The protocol is identical: same commands, same parameter addresses.
@@ -57,7 +70,7 @@ device:
     - logger/ecu/comms/query/SSMEcuInit.java
 
     DTCs are NOT a separate protocol command. They are regular SSM parameters
-    stored at memory addresses defined in the ECU definition XML. Each DTC is
+    stored at memory addresses defined in the logger definition XML. Each DTC is
     a single bit at a (memaddr, bit) location — read that address, check the
     bit, and if set the DTC is active. Clearing a DTC means writing 0x00 to
     its memory address. RomRaider defines DTCs via <dtcode> elements with
@@ -86,6 +99,12 @@ device:
         response_id: "0x7E8"
       notes: "CAN SSM with extended PID set. FA20/FA24 Denso ECU."
 
+  discovery:
+    none: >
+      Nothing to discover: the ECU is reached through the OBD-II connector.
+      The discoverable thing is the adapter plugged into it
+      (obd2-bluetooth-adapter.yaml); the ECU behind it is identified by
+      querying it, not by scanning for it.
   setup:
     required: false
     confidence: "high"
@@ -95,7 +114,15 @@ device:
       must be DISCONNECTED for normal reads. Join them for flash writes.
     methods:
       - type: "wired"
-        verified: true
+        verified: false
+        description: >
+          Plug an adapter into the OBD-II connector and talk SSM over it. There
+          is nothing to provision — the link is physical, so access is granted
+          by being in the car. The one setup condition that matters is the pair
+          of green diagnostic connectors under the dash: leave them
+          DISCONNECTED for reads. Joining them puts the ECU into a mode that
+          accepts flash writes, which is not what you want for reading live
+          data.
         steps:
           - action: "Locate OBD-II connector under dash, driver's side, above hood release."
             actor: "user"
@@ -107,6 +134,14 @@ device:
             actor: "client"
     factory_reset:
       applicable: false
+      effect: >
+        There is nothing to clear. A car reached over its OBD-II connector holds
+        no pairing, credential or client binding — access is physical, and
+        unplugging the adapter ends it. The ECU does hold state a tool can
+        change (learned fuel trims, stored DTCs, flashed calibrations), but
+        clearing any of that is a specific diagnostic operation with its own
+        prerequisites and consequences, not a "factory reset", and it must not
+        be presented as a routine setup step on a vehicle.
     rejoin:
       in_place_supported: true
       requires_factory_reset: false
@@ -114,6 +149,26 @@ device:
       wifi_passphrase_protection: "not_applicable"
       stored_on_device: []
       issued_to_client: []
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+    notes: >
+      Nothing gates the documented surface. RomRaider sends ECU_INIT and then
+      READ_ADDRESS and WRITE_ADDRESS (DTC clear, the 0x000060 ECU reset) with
+      no security-access step on either transport: an SSM session is open to
+      whoever is on the connector with the key on, and nothing about the
+      client is stored. A negative response 0x22 ("address not allowed") is a
+      per-address refusal, not an authentication failure. The gated operation
+      is reflashing, which this spec leaves out: Subaru ECUs require a
+      seed/key security exchange before accepting a flash session, and this
+      spec records the green test-mode connectors (plus the white pair on
+      2002–2005 cars) as the physical flash-write enable — see obd.test_mode.
+      Adapter
+      Bluetooth pairing, if any, is the adapter's (obd2-bluetooth-adapter.yaml).
 
 obd:
   role: "vehicle"
@@ -125,22 +180,22 @@ obd:
     pins:
       - pin: 16
         signal: "battery +12V"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 4
         signal: "chassis ground"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 5
         signal: "signal ground"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 7
         signal: "K-line (2002–2007, ISO 9141-2)"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 6
         signal: "CAN-H (2008+, ISO 15765-4)"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 14
         signal: "CAN-L (2008+, ISO 15765-4)"
-        verification: "confirmed"
+        verification: "reported"
 
   transport:
     standard: "iso15765-4"
@@ -148,7 +203,7 @@ obd:
     addressing: "11bit"
     request_id: "0x7E0"
     response_id: "0x7E8"
-    verification: "confirmed"
+    verification: "reported"
     notes: >
       CAN SSM framing (from RomRaider SSMProtocol.java for iso15765):
       - Request:  [0x7E, 0x00 + offset, COMMAND, payload...]
@@ -188,7 +243,7 @@ obd:
       response_can: "0xEA"
       description: "Initialize SSM session with ECU. Returns ECU ID + supported-parameter bitmask."
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: >
         K-line: 0x80 0x10 0xF0 0x01 0xBF 0x40 <cs>
         CAN:    0x7E 0x00 0xAA
@@ -206,7 +261,7 @@ obd:
       response: "0xE8"
       description: "Read parameter values at specific addresses. The workhorse — most tools poll 4–12 addresses per request."
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: >
         K-line: 0x80 0x10 0xF0 <len> 0xA8 0x00 <addr1_3bytes> <addr2_3bytes>... <cs>
                 0xA8 0x01 for continuous fast-poll (padding byte = 0x01).
@@ -221,7 +276,7 @@ obd:
       response: "0xE0"
       description: "Bulk memory read — K-line only. NOT SUPPORTED on CAN."
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: >
         K-line: 0x80 0x10 0xF0 <len> 0xA0 0x00 <addr_3bytes> <num_bytes_minus_1> <cs>
         CAN: throws UnsupportedProtocolException. RomRaider only uses read-address on CAN.
@@ -231,7 +286,7 @@ obd:
       response: "0xF8"
       description: "Write a single byte value to a 3-byte address."
       writes: true
-      verification: "confirmed"
+      verification: "reported"
       notes: >
         K-line: 0x80 0x10 0xF0 <len> 0xB8 <addr_3bytes> <value> <cs>
         CAN:    0x7E 0x00 0xB8 <addr_3bytes> <value>
@@ -245,7 +300,7 @@ obd:
       response: "0xF0"
       description: "Bulk memory write — K-line only. NOT SUPPORTED on CAN."
       writes: true
-      verification: "confirmed"
+      verification: "reported"
 
     - name: "ECU_RESET"
       command: "WRITE_ADDRESS"
@@ -253,7 +308,7 @@ obd:
       value: "0x40"
       description: "Soft-reset the ECU. Equivalent to pulling battery for 30 minutes."
       writes: true
-      verification: "confirmed"
+      verification: "reported"
       notes: >
         Send WRITE_ADDRESS to 0x000060 with value 0x40.
         K-line: 0x80 0x10 0xF0 0x05 0xB8 0x00 0x00 0x60 0x40 <cs>
@@ -274,13 +329,13 @@ obd:
       requires: ["single_frame", "custom_headers"]
       ssm_command: "ECU_INIT"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "ssm_read_ecu_id"
       description: "Extract ECU ID (CAL ID / ROM revision) from init response. 5 hex bytes at offset 3."
       command_class: "basic"
       ssm_command: "ECU_INIT"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: "The CAL ID is the first 5 data bytes after the 3-byte unknown prefix — e.g. 'A2WC522N'."
     - name: "ssm_read_params"
       description: "Read one or more live-data parameters by address."
@@ -288,14 +343,14 @@ obd:
       requires: ["single_frame", "multiframe_rx"]
       ssm_command: "READ_ADDRESS"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: "Send 3-byte addresses concatenated. Each ROM definition file maps parameter names to addresses and byte widths."
     - name: "ssm_read_dtc"
       description: "Read a single DTC bit at a (memaddr, bit) location. DTCs are regular SSM parameters."
       command_class: "basic"
       ssm_command: "READ_ADDRESS"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: "Read the DTC's memaddr via READ_ADDRESS, then check the bit. If 1, the DTC is active."
     - name: "ssm_clear_dtc"
       advanced: true
@@ -303,7 +358,7 @@ obd:
       command_class: "advanced"
       ssm_command: "WRITE_ADDRESS"
       writes: true
-      verification: "confirmed"
+      verification: "reported"
       notes: "Some ECUs also reset AF Learning when clearing DTCs. Check your ROM revision."
     - name: "ssm_ecu_reset"
       advanced: true
@@ -311,43 +366,45 @@ obd:
       command_class: "advanced"
       ssm_command: "ECU_RESET"
       writes: true
-      verification: "confirmed"
+      verification: "reported"
     - name: "obd2_mode01"
       description: "Standard OBD-II Mode 01 PID read. Available on CAN models (2008+) alongside SSM."
       command_class: "basic"
       requires: ["single_frame"]
       service: "01"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "obd2_mode03"
       description: "Standard OBD-II Mode 03 DTC read."
       command_class: "basic"
       service: "03"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "obd2_mode04"
       description: "Standard OBD-II Mode 04 clear DTCs."
       command_class: "basic"
       service: "04"
       writes: true
-      verification: "confirmed"
+      verification: "reported"
     - name: "obd2_mode09"
       description: "Standard OBD-II Mode 09 vehicle info (VIN, CAL ID)."
       command_class: "basic"
       requires: ["multiframe_rx"]
       service: "09"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "ssm_check_support"
       description: "Check if a parameter is supported by checking its bit in the init-response bitmask."
       command_class: "basic"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
       notes: >
         Each parameter in the logger XML has ecubyteindex and ecubit.
-        After ECU init, check byte[ecubyteindex] & (1 << (7 - ecubit)).
-        If non-zero, the parameter is supported. This is how RomRaider
-        dynamically adapts to any ROM revision.
+        After ECU init, check byte[ecubyteindex] & (1 << ecubit) — NO bit
+        inversion (RomRaider LoggerDefinitionHandler.isSupportedParameter:
+        (bytes[i] & 1 << ecuBit) > 0). If non-zero, the parameter is
+        supported. This is how RomRaider dynamically adapts to any ROM
+        revision.
 
   # ====================================================================
   # Live Data Parameter Map (subset — ROM-specific)
@@ -358,134 +415,148 @@ obd:
   # ====================================================================
 
   data_identifiers:
+    # NOTE ON SHAPE (see PR): these are Subaru SSM 3-byte read-addresses, not UDS
+    # 2-byte ReadDataByIdentifier DIDs. The schema's `did` pattern is
+    # ^0x[0-9A-Fa-f]{4}$ ("two-byte data identifier"), which cannot express a
+    # 3-byte address. The values below are left at their true width rather than
+    # truncated: an SSM read-address command puts three address bytes on the wire,
+    # so a 2-byte value would be wrong there.
+    #
+    # `scale:` was renamed to `formula:` here — the values are decode expressions
+    # ("x - 40", "(x - 128) * 0.78125"), not the numeric multiplier the schema's
+    # `scale` means. Reducing them to a number would silently drop the offsets.
+    # `formula` is the convention already used by obd2-pid-reference.yaml and
+    # gerbing-thermogauge.yaml, but it is not yet in the schema, so it is
+    # currently unvalidated.
     # Engine vitals
     - did: "0x000007"
       name: "Engine Load (Relative)"
       type: "uint8"
-      scale: "x"
-      unit: "raw"
+      formula: "x * 100 / 255"
+      unit: "%"
       source: "P1, ecubyteindex=8, ecubit=7"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000008"
       name: "Coolant Temperature"
       type: "uint8"
-      scale: "x - 40"
-      unit: "°C"
+      formula: "x - 40"
+      unit: "C"
       source: "P2, ecubyteindex=8, ecubit=6"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000009"
       name: "A/F Correction #1 (short-term fuel trim)"
       type: "uint8"
-      scale: "(x - 128) * 0.78125"
+      formula: "(x - 128) * 0.78125"
       unit: "%"
       source: "P3, ecubyteindex=8, ecubit=5"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x00000A"
       name: "A/F Learning #1 (long-term fuel trim, range A)"
       type: "uint8"
-      scale: "(x - 128) * 0.78125"
+      formula: "(x - 128) * 0.78125"
       unit: "%"
       source: "P4, ecubyteindex=8, ecubit=4"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x00000D"
       name: "Manifold Absolute Pressure"
       type: "uint8"
-      scale: "x * 0.01933677"
+      formula: "x * 37 / 255"
       unit: "psi"
       source: "P7, ecubyteindex=8, ecubit=1"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x00000E"
       name: "Engine Speed"
       type: "uint16"
-      scale: "x * 0.25"
+      formula: "x * 0.25"
       unit: "rpm"
       source: "P8, length=2, ecubyteindex=8, ecubit=0"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000010"
       name: "Vehicle Speed"
       type: "uint8"
-      scale: "x * 0.621371"
+      formula: "x * 0.621371"
       unit: "mph"
       source: "P9, ecubyteindex=9, ecubit=7"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000011"
       name: "Ignition Total Timing"
       type: "uint8"
-      scale: "(x - 128) * 0.5"
-      unit: "° BTDC"
+      formula: "(x - 128) * 0.5"
+      unit: "°"
+      description: "Crank degrees BEFORE top dead centre."
       source: "P10, ecubyteindex=9, ecubit=6"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000012"
       name: "Intake Air Temperature"
       type: "uint8"
-      scale: "x - 40"
-      unit: "°C"
+      formula: "x - 40"
+      unit: "C"
       source: "P11, ecubyteindex=9, ecubit=5"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000013"
       name: "Mass Airflow"
       type: "uint16"
-      scale: "x * 0.039275"
+      formula: "x / 100"
       unit: "g/s"
       source: "P12, length=2, ecubyteindex=9, ecubit=4"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000015"
       name: "Throttle Opening Angle"
       type: "uint8"
-      scale: "x * 0.39215686"
+      formula: "x * 0.39215686"
       unit: "%"
       source: "P13, ecubyteindex=9, ecubit=3"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x000016"
       name: "Front O2 Sensor #1"
       type: "uint16"
-      scale: "x * 0.0048876"
-      unit: "lambda"
+      formula: "x / 200"
+      unit: "V"
       source: "P14, length=2, ecubyteindex=9, ecubit=2"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0x00001A"
       name: "Front O2 Sensor #2"
       type: "uint16"
-      scale: "x * 0.0048876"
-      unit: "lambda"
+      formula: "x / 200"
+      unit: "V"
       source: "P16, ecubyteindex=9, ecubit=0"
-      verification: "confirmed"
-    - did: "0x00001B"
+      verification: "reported"
+    - did: "0x00001C"
       name: "Battery Voltage"
       type: "uint8"
-      scale: "x * 0.08"
+      formula: "x * 0.08"
       unit: "V"
       source: "P17, ecubyteindex=10, ecubit=7"
-      verification: "confirmed"
+      verification: "reported"
 
-    # Boost control (turbo models)
-    - did: "0x0000E21"
+    # NOTE: Target Boost is an extended RomRaider logparam (E21), not a standard
+    # SSM parameter. Extended params have no fixed read address -- the address is
+    # defined per-ROM in the ECU definition file -- so it cannot be listed here
+    # with a `did`. It lives under `extended_parameters` below instead.
+    #
+    # AF Learning #1 Ranges B/C/D were previously listed here at
+    # 0x00001C/0x00001D/0x00001E -- REMOVED: in the SubaruDefs logger.xml those
+    # addresses are P17 Battery Voltage, P18 MAF Sensor Voltage and P19
+    # Throttle Sensor Voltage. Ranges B-D exist only as per-ROM extended
+    # parameters in newer forum-distributed defs, not at fixed standard
+    # addresses; resolve them from the matching ECU definition instead.
+
+  # ====================================================================
+  # Extended (ROM-specific) logging parameters
+  # ====================================================================
+  # RomRaider "extended" params are read the same way as standard SSM
+  # parameters, but their memory address is not a constant: it is defined
+  # per-ROM in the ECU definition file and differs between calibrations.
+  # They are listed by logparam id so a consumer can resolve the address
+  # from the matching ECU def rather than from a hardcoded value here.
+  # ====================================================================
+  extended_parameters:
+    - logparam: "E21"
       name: "Target Boost"
       type: "uint8"
-      logparam: "E21"
-      verification: "reported"
-      notes: "Logparam reference from 16BITBASE ECU definition. Scaling: (x*0.15469416)-14.6959452 psig."
-
-    # ---- DTCs (selected) ----
-    # DTCs are defined in ECU XML with memaddr + bit. Each is read as a
-    # regular SSM parameter and the bit is checked.
-    - did: "0x00001C"
-      name: "AF Learning #1 (Range B)"
-      type: "uint8"
-      scale: "(x - 128) * 0.78125"
-      unit: "%"
-      verification: "reported"
-    - did: "0x00001D"
-      name: "AF Learning #1 (Range C)"
-      type: "uint8"
-      scale: "(x - 128) * 0.78125"
-      unit: "%"
-      verification: "reported"
-    - did: "0x00001E"
-      name: "AF Learning #1 (Range D)"
-      type: "uint8"
-      scale: "(x - 128) * 0.78125"
-      unit: "%"
+      formula: "(x * 0.15469416) - 14.6959452"
+      unit: "psig"
+      source: "16BITBASE ECU definition"
       verification: "reported"
 
   # ====================================================================
@@ -508,7 +579,7 @@ obd:
         - "learned parameters / ECU reset (write-address 0x000060)"
         - "tuning tables (write-address, ROM-specific addresses)"
         - "actuator tests (write-address, ROM-specific)"
-      verification: "confirmed"
+      verification: "reported"
     - name: "Transmission ECU (TCU)"
       address: "0x18"
       tester: "0xF0"
@@ -547,9 +618,16 @@ obd:
         pins: 1
         location: "under dash near OBD-II port, taped together"
         function: "test mode / flash mode enable"
-        verification: "confirmed"
+        verification: "reported"
       - color: "white"
         pins: 2
         location: "under dash near green connectors (2002–2005 only)"
         function: "flash-write enable (must join with green)"
         verification: "reported"
+
+helpful_urls:
+  - title: "2018 Subaru Impreza quick guide (PDF, vendor-hosted)"
+    url: "https://techinfo.subaru.com/stis/doc/ownerManual/MSA5B1801B_STIS.pdf"
+    kind: "manual"
+    description: >
+      From Subaru's own technical information site — the generation this spec's OBD-II and CAN notes were taken against.

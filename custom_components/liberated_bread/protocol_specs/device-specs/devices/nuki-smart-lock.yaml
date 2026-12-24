@@ -55,6 +55,19 @@ device:
     (4th-gen Pro/Ultra/5th-gen support Matter; Ultra/Pro have built-in
     WiFi, no bridge needed).
 
+  safety_advisory:
+    severity: "warning"
+    summary: "Lock Action (command id 13) turns a real cylinder: unlock, unlatch and Lock 'n' Go open the door, and the same command on the Nuki Opener buzzes a building door open. Send each as one deliberate, attended action."
+    detail: >
+      Keep a person at the door with a key or another independent way in.
+      Inside an authorised session, send one action and wait for its
+      completion status and the keyturner state before reporting a new
+      state; motor blocked means the turn did not finish. A timeout, a
+      dropped link, an error code or a blocked motor is not permission to
+      resend, and discovery or a scan result is never a reason to actuate.
+      Unlatch pulls the latch back, so the door can swing open on its own.
+      The authorisation id and shared key grant full control, so store them
+      like a house key and never log them.
   identification:
     # Moved out of a top-level `identification:` block, which is not the key
     # any consumer reads -- the schema's identification is `device.identification`
@@ -634,7 +647,9 @@ protocol_details:
         opener_lock_action:
           id: 13
           name: "OpenerLockActionRequest"
-          description: "Open door / toggle ring-to-open"
+          description: "Documentary opener action for a future dedicated handler: open door / toggle ring-to-open."
+          advanced: true
+          advanced_reason: "Can release an intercom-controlled door or change ring-to-open behavior. A future dedicated handler must require attended confirmation of the exact opener, action and an independent way in before sending; this documentary record is not a generic executable command."
         opener_states:
           id: 12
           name: "OpenerStatesResponse"
@@ -898,7 +913,9 @@ protocol_details:
         id: 13
         name: "LockActionRequest / DoorLockActionRequest"
         direction: "client_to_device"
-        description: "Perform a lock/unlock/unlatch/lock-n-go action. Wire format: lockAction u8 + authId u32 + flags u8 + optional 20-byte name suffix + 32-byte nonce (no trigger field — trigger only appears in Keyturner States)."
+        description: "Documentary action for a future dedicated handler: perform a lock/unlock/unlatch/lock-n-go action. Wire format: lockAction u8 + authId u32 + flags u8 + optional 20-byte name suffix + 32-byte nonce (no trigger field — trigger only appears in Keyturner States)."
+        advanced: true
+        advanced_reason: "Can unlock or unlatch a door, or start lock-n-go. A future dedicated handler must require attended confirmation of the exact lock and action plus an independent way in before sending; this documentary record is not a generic executable command."
         fields:
           - name: "lockAction"
             type: "uint8"
@@ -1124,7 +1141,9 @@ protocol_details:
         id: 256
         name: "SimpleLockActionRequest (0x0100)"
         direction: "client_to_device"
-        description: "Simplified lock action without full authorization data (official BLE API V2.3.0)"
+        description: "Documentary simplified lock action without full authorization data for a future dedicated handler (official BLE API V2.3.0)."
+        advanced: true
+        advanced_reason: "Can move the lock, including to an open state. A future dedicated handler must require attended confirmation of the exact lock and requested action plus an independent way in before sending; this documentary record is not a generic executable command."
 
       # --- Error reporting ---
       error_report:
