@@ -1,120 +1,329 @@
 device:
   name: SensorPush HT1 / HTP.xw
   manufacturer: SensorPush
-  model: HT1 (temperature), HTP.xw (temperature + humidity)
-  category: environmental
+  variants:
+    - model: "HT1"
+      notes: >
+        Temperature and humidity. No barometer, so the pressure entity
+        does not apply to this one.
+    - model: "HTP.xw"
+      notes: >
+        Temperature, humidity and barometric pressure; the 'xw' units are
+        the outdoor-rated enclosure.
+  category: sensor
+  category_hierarchy: ["measurement", "temperature"]
   type: sensor-temperature-humidity
-  transport: ble
-  protocol: gatt
-  manufacturer_status: production
+  transport: "ble-gatt"
+  # 'gatt' is not a schema protocol; GATT is the attribute protocol carried over
+  # BLE, and the services/characteristics below already say the access is GATT.
+  protocol: ble
+  # SensorPush still sells these; the protocol is simply closed. Per the schema's
+  # own guidance that is 'active', not a bespoke 'production'.
+  manufacturer_status: active
+  testing:
+    status: untested
+  identification:
+    service_uuids:
+      # V1 (HT1) and V2 (HTP.xw) primary services. Both are advertised for
+      # discovery; the vendor Bluetooth API doc pairs the V2 service with the
+      # same …aa9 characteristics documented under the V1 service below.
+      - "ef090000-11d6-42ba-93b8-9dd7ec090aa9"
+      - "ef090000-11d6-42ba-93b8-9dd7ec090ab0"
   notes: |
-    Protocol documented via community reverse engineering.
-    Primary sources: sensorpush-bleak (cryptomcgrath, 5★) and sensorpush-ble (Bluetooth-Devices).
-    Two hardware generations: HT1 (V1, thermometer only) and HTP.xw (V2, thermometer + hygrometer).
+    Protocol documented via community reverse engineering and now openly by the vendor.
+    Primary source: SensorPush Bluetooth API documentation
+    (https://www.sensorpush.com/bluetooth-api), which publishes the full 2nd-generation
+    GATT table; corroborated by sensorpush-bleak (cryptomcgrath, 5★) and
+    sensorpush-ble (Bluetooth-Devices).
+    Two hardware generations: HT1 (V1, thermometer + hygrometer) and HTP.xw (V2,
+    thermometer + hygrometer + barometer). HT1 is the only model excluded from the
+    vendor's open protocol documentation.
     TI CC2540/CC2541 BLE SoC. Uses OAD (Over-the-Air Download) firmware update service.
-    Temperature/humidity accessed via write-then-read pattern: write 4-byte trigger, 110ms delay, then read.
-    History data retrieved in bulk notification chunks with 4-byte timestamp header.
-    Device reports battery voltage + raw temperature sensor in Battery Info characteristic.
+    Temperature/humidity accessed via write-then-read pattern: write 4-byte trigger, ~110ms delay, then read.
+    Values are 4-byte signed int LE in hundredths (vendor doc: "4 Byte Signed Int LE";
+    a u16 cannot encode the -40 °C bottom of the HT1 range).
+    HT1 history uses bulk notification chunks with a 4-byte timestamp header; V2 marks the bulk slots reserved.
+    V2 Battery Info is two int16 LE fields (mV, then last-battery-reading temperature); HT1 raw semantics stay separate.
     Uses SensorPush BLE Advertisement Detection: name/address prefix check plus UUID slicing.
+    The Android app (v4.5.9, legacy package com.cousins_sears.beaconthermometer) ships a
+    model definitions table confirming the device-version IDs:
+    1=HT1, 64=HTP.xw, 65=HT.w, 66=TC.x, 67=Aqua (binary water-leak sensor, 1-byte
+    timestamped samples). The app matches the primary service by UUID prefix
+    ef090000-11d6-42ba-93b8-9dd7ec090a* rather than an exact generation UUID.
+    Two app-side behaviours worth knowing: (1) a factory-recovery flow for sensors whose
+    DeviceID reads as 0 or 0xFFFFFFFF (uninitialized/flash-error), which exposes a
+    separate initial-config service ee090000-11d6-42ba-93b8-9dd7ec090ab0 through which
+    the app rewrites the device identity; (2) an optional write-challenge/read-response
+    security exchange performed during app "activation" as an anti-counterfeit check
+    (skipped on firmware that lacks it) — it is not required to read sensor data.
 
-ble:
-  service_uuids:
-    - uuid: "ef090000-11d6-42ba-93b8-9dd7ec090aa9"
-      name: SensorPush Service (V1/HT1)
-      description: Primary GATT service for HT1 (temperature only)
-    - uuid: "ef090000-11d6-42ba-93b8-9dd7ec090ab0"
-      name: SensorPush Service (V2/HTP.xw)
-      description: Primary GATT service for HTP.xw (temperature + humidity)
+  setup:
+    required: false
+    confidence: medium
+    notes: >
+      Nothing is provisioned. The sensor advertises continuously and serves
+      readings to any client that connects; there is no pairing, bonding or
+      account. The SensorPush app's cloud gateway is a separate product, not a
+      prerequisite for reading the sensor.
 
-  characteristics:
-    - uuid: "ef090001-11d6-42ba-93b8-9dd7ec090aa9"
-      name: DeviceID
-      type: read
-      description: Device unique identifier (integer, variable byte length)
+      Which generation you have decides the service UUID — HT1 (V1) ends
+      ...090aa9, HTP.xw (V2) ends ...090ab0 — so detection must check both.
 
-    - uuid: "ef090002-11d6-42ba-93b8-9dd7ec090aa9"
-      name: RevisionCode
-      type: read
-      description: "7-byte firmware revision: i1_i2.i3_i4.i5_i6.i7 format"
+      Confidence is medium: the flow comes from two independent community
+      implementations (sensorpush-bleak, sensorpush-ble) rather than from a run
+      against hardware here.
+    methods:
+      - type: ble_direct
+        description: >
+          Connect over GATT and read temperature and humidity with the
+          write-then-read pattern: write the 4-byte trigger, wait ~110 ms, then
+          read the result.
+        verified: false
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Insert the battery; the sensor advertises continuously from power-on."
+            actor: user
+          - action: >
+              Scan for the SensorPush name/address prefix and match the primary
+              service UUID to identify the generation — ...090aa9 for HT1,
+              ...090ab0 for HTP.xw.
+            actor: client
+          - action: "Connect over GATT. No pairing is requested."
+            actor: client
+          - action: >
+              Write the 4-byte trigger to the measurement characteristic, wait
+              110 ms, then read it back.
+            actor: client
+            expect: "A current temperature and humidity reading (barometric pressure also on HTP.xw via ef090082)."
+    factory_reset:
+      applicable: false
+      confidence: high
+      effect: >
+        Vendor-documented: there is no factory reset function. Removing and
+        replacing the battery resets the firmware; the app separately offers a
+        "Clear Data" reset for logged history. The device exposes a TI OAD
+        firmware-update service on adjacent handles — guessing at opcodes near
+        that is how a sensor ends up in bootloader mode. Battery pull is the
+        only safe state change.
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: >
+        The sensor joins no network. Any client may connect once the previous
+        one disconnects.
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: >
+        BLE-only; no WiFi passphrase crosses the link. The connection is
+        unauthenticated, so readings and logged history are available to anyone
+        in range.
 
-    - uuid: "ef090003-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Unknown17
-      type: read
-      description: "Returns single byte (observed value: 5)"
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+features:
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["ti_oad"]
+      transport: "ble"
+      services:
+        - "f000ffc0-0451-4000-b000-000000000000"
+      image:
+        signing: "unknown"
+        source: "unknown"
+        notes: >
+          No image source or signing scheme is established. Plain TI OAD is
+          CRC-only; whether this firmware adds anything on top is not known.
+      enter:
+        how: "unknown"
+        notes: >
+          The OAD service (identify f000ffc1, block f000ffc2, control f000ffc5)
+          sits in the normal GATT table beside the sensor service, so a client
+          that writes to it can start an update. Whether the CC254x application
+          receives the image in place or reboots into a resident OAD image is
+          not established; no vendor entry command is known.
+      dfu_mode:
+        notes: >
+          How the sensor advertises while mid-update is not established. TI
+          OAD has no standard update-mode name.
+      recovery:
+        interrupted: "unknown"
+        notes: >
+          Vendor-documented: removing and replacing the battery resets the
+          firmware. Separately, a sensor whose DeviceID reads 0 or 0xFFFFFFFF
+          exposes the initial-config service ee090000-…-090ab0, through which
+          the app rewrites the device identity (see services). Neither is
+          established as recovery from an interrupted OAD transfer.
+      verification: "reported"
+      notes: >
+        From the vendor Bluetooth API GATT table and the app, not
+        hardware-verified. A generic GATT explorer should list the OAD service
+        read-only: battery pull is the only safe state change on this sensor.
 
-    - uuid: "ef090004-11d6-42ba-93b8-9dd7ec090aa9"
-      name: SampleInterval
-      type: read
-      description: Logging sample interval in seconds (integer)
+services:
+  # The V1 (HT1) and V2 (HTP.xw) primary services differ only in the final UUID
+  # byte (…aa9 vs …ab0). The vendor Bluetooth API doc pairs the …ab0 service
+  # with the same …aa9 characteristics listed below (e.g. DeviceID
+  # ef090001-…-090aa9 lives inside service ef090000-…-090ab0 on V2).
+  - uuid: "ef090000-11d6-42ba-93b8-9dd7ec090aa9"
+    name: SensorPush Service (V1/HT1)
+    description: Primary GATT service for HT1 (temperature + humidity)
+    notes: >
+      V2/HTP.xw (temperature + humidity + barometric pressure) exposes the
+      counterpart service ef090000-11d6-42ba-93b8-9dd7ec090ab0 carrying the
+      same …aa9 characteristics (vendor Bluetooth API documentation).
+    characteristics:
+      - uuid: "ef090001-11d6-42ba-93b8-9dd7ec090aa9"
+        name: DeviceID
+        properties: ["read"]
+        description: Device unique identifier (fixed 4 bytes, uint32, read-only per vendor doc; a write attempt causes immediate disconnection)
 
-    - uuid: "ef090005-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Unknown21
-      type: read
-      description: "Returns 2 bytes (observed: 0x0808 = 2056)"
+      - uuid: "ef090002-11d6-42ba-93b8-9dd7ec090aa9"
+        name: RevisionCode
+        properties: ["read"]
+        description: >
+          Seven uint8 bytes, not ASCII. HT1 community clients format them as
+          b0_b1.b2_b3.b4_b5.b6 with three decimal digits per byte. V2 instead
+          defines byte 0 as model ID (0 = HTP.xw) and bytes 1-6 as detailed
+          version data; never apply the HT1 display string to V2.
 
-    - uuid: "ef090007-11d6-42ba-93b8-9dd7ec090aa9"
-      name: BatteryInfo
-      type: read
-      description: "4 bytes: [battery_voltage_u16le / 1000 = volts, raw_temp_u16le]"
+      - uuid: "ef090003-11d6-42ba-93b8-9dd7ec090aa9"
+        name: TxPower
+        properties: ["read", "write"]
+        description: "TX power, read/write (vendor doc): valid -21..+5 dBm; observed value 5 = +5 dBm default"
 
-    - uuid: "ef090008-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Timestamp
-      type: write
-      description: "Device clock (4 bytes, u32le, seconds since Unix epoch)"
-      access: read_write
+      - uuid: "ef090004-11d6-42ba-93b8-9dd7ec090aa9"
+        name: SampleInterval
+        properties: ["read"]
+        description: "HT1 logging sample interval in seconds (integer, community client). The V2 vendor API marks this slot RESERVED; it is not a live HTP.xw setting."
 
-    - uuid: "ef090009-11d6-42ba-93b8-9dd7ec090aa9"
-      name: BulkData27
-      type: notify
-      description: Bulk sample data block (timestamp + 4-byte sample records)
+      - uuid: "ef090005-11d6-42ba-93b8-9dd7ec090aa9"
+        name: AdvertisingInterval
+        properties: ["read", "write"]
+        description: "Advertising interval, uint16 read/write (vendor doc), units of 625 us; observed 0x0808 = 2056 = 1285 ms default; 0xFEEF disables advertising entirely until battery pull"
 
-    - uuid: "ef09000a-11d6-42ba-93b8-9dd7ec090aa9"
-      name: BulkData29
-      type: notify
-      description: Bulk sample data block (remote history retrieval)
+      - uuid: "ef090007-11d6-42ba-93b8-9dd7ec090aa9"
+        name: BatteryInfo
+        properties: ["read"]
+        description: >
+          V2: two int16 LE values — battery voltage in mV, then temperature at
+          the last battery reading. HT1 community-client semantics are recorded
+          separately in protocol_details; do not generalize the second field as
+          an unsigned universal raw value.
 
-    - uuid: "ef09000b-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Unknown32
-      type: read
-      description: Unknown characteristic at handle 32
+      - uuid: "ef090008-11d6-42ba-93b8-9dd7ec090aa9"
+        name: Timestamp
+        # Source spec recorded `type: write` with `access: read_write`; the union
+        # of the two is read+write.
+        properties: ["read", "write"]
+        description: "HT1 device clock (4 bytes, u32le, seconds since Unix epoch, community client). The V2 vendor API marks this slot RESERVED."
+        access: read_write
 
-    - uuid: "ef09000c-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Unknown34
-      type: read
-      description: Unknown characteristic at handle 34
+      - uuid: "ef090009-11d6-42ba-93b8-9dd7ec090aa9"
+        name: BulkData27
+        properties: ["notify"]
+        description: "HT1 bulk-history data; timestamp header and notification boundaries are generation-specific. The V2 vendor API marks this slot RESERVED."
 
-    - uuid: "ef09000d-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Unknown36
-      type: read
-      description: Unknown characteristic at handle 36
+      - uuid: "ef09000a-11d6-42ba-93b8-9dd7ec090aa9"
+        name: BulkData29
+        properties: ["notify"]
+        description: "HT1 remote-history retrieval (community client). The V2 vendor API marks this slot RESERVED; no universal HTP.xw history decoder is asserted."
 
-    - uuid: "ef090080-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Temperature
-      type: read
-      description: "Temperature in °C. Write 4-byte trigger (0x01000100), wait 110ms, read 2-byte u16le / 100"
-      access: write_read
-      trigger_write: "01000100"
+      - uuid: "ef09000b-11d6-42ba-93b8-9dd7ec090aa9"
+        name: Unknown32
+        properties: ["read"]
+        description: "Unknown characteristic at handle 32 (vendor V2 table: RESERVED)"
 
-    - uuid: "ef090081-11d6-42ba-93b8-9dd7ec090aa9"
-      name: Humidity
-      type: read
-      description: "Humidity in %RH. Write 4-byte trigger (0x01000100), wait 110ms, read 2-byte u16le / 100"
-      access: write_read
-      trigger_write: "01000100"
+      - uuid: "ef09000c-11d6-42ba-93b8-9dd7ec090aa9"
+        name: LEDControl
+        properties: ["read", "write"]
+        description: "LED control, read/write (vendor doc)"
 
-    # TI CC2540 OAD firmware update service
-    - uuid: "f000ffc1-0451-4000-b000-000000000000"
-      name: OADImageIdentify
-      type: write
-      description: TI OAD firmware image identification
-    - uuid: "f000ffc2-0451-4000-b000-000000000000"
-      name: OADImageBlock
-      type: write
-      description: TI OAD firmware image block transfer
-    - uuid: "f000ffc5-0451-4000-b000-000000000000"
-      name: OADImageCount
-      type: write
-      description: TI OAD firmware block count
+      - uuid: "ef09000d-11d6-42ba-93b8-9dd7ec090aa9"
+        name: MACAddress
+        properties: ["read"]
+        description: "MAC address, 6 bytes, read-only (vendor doc)"
+
+      - uuid: "ef090080-11d6-42ba-93b8-9dd7ec090aa9"
+        name: Temperature
+        # write-then-read: the trigger write and the value read are both real
+        # accesses, so both properties are listed. `access` keeps the ordering.
+        properties: ["read", "write"]
+        description: "Temperature in °C, signed int32 LE / 100. HT1 trigger is 01 00 01 00; V2 accepts any 32-bit trigger (vendor example 01 00 00 00). Wait 110 ms before reading. Official V2 vector b2 07 00 00 = 19.70 °C."
+        access: write_read
+        trigger_write: "01000100"
+
+      - uuid: "ef090081-11d6-42ba-93b8-9dd7ec090aa9"
+        name: Humidity
+        properties: ["read", "write"]
+        description: "Humidity in %RH, signed int32 LE / 100. HT1 trigger is 01 00 01 00; V2 accepts any 32-bit trigger (vendor example 01 00 00 00). Wait 110 ms before reading."
+        access: write_read
+        trigger_write: "01000100"
+
+      - uuid: "ef090082-11d6-42ba-93b8-9dd7ec090aa9"
+        name: BarometricPressure
+        properties: ["read", "write"]
+        description: "Barometric pressure (station pressure) in hundredths of Pa, signed int32 LE / 100. HTP.xw (V2) only; V2 accepts any 32-bit trigger (vendor example 01 00 00 00), with the retained HT1 value also valid."
+        access: write_read
+        trigger_write: "01000100"
+
+  # TI CC2540 OAD firmware update service. The three OAD characteristics were
+  # recovered without their parent service UUID; f000ffc0-… is the standard TI
+  # OAD service that owns f000ffc1/c2/c5 (same UUID used by the Airthings spec).
+  - uuid: "f000ffc0-0451-4000-b000-000000000000"
+    name: TI OAD Firmware Update Service
+    characteristics:
+      - uuid: "f000ffc1-0451-4000-b000-000000000000"
+        name: OADImageIdentify
+        properties: ["write"]
+        description: TI OAD firmware image identification
+      - uuid: "f000ffc2-0451-4000-b000-000000000000"
+        name: OADImageBlock
+        properties: ["write"]
+        description: TI OAD firmware image block transfer
+      - uuid: "f000ffc5-0451-4000-b000-000000000000"
+        name: OADControl
+        properties: ["write"]
+        description: "TI OAD Control characteristic (per TI's canonical OAD map; Image Count is f000ffc3, not present here)"
+
+  # Factory-recovery / initial-config service (observed in the Android app v4.5.9,
+  # in its sensor-recovery flow): present on sensors whose DeviceID reads as 0 or
+  # 0xFFFFFFFF (uninitialized or flash error). The app uses it to rewrite the
+  # device identity (DeviceID, MAC-derived address, sample/advertising intervals,
+  # TX power) and restore normal operation; ~5 min per-device cooldown.
+  - uuid: "ee090000-11d6-42ba-93b8-9dd7ec090ab0"
+    name: SensorPush Initial Config Service (recovery)
+    description: Initial-configuration service exposed by sensors with an uninitialized or corrupt DeviceID; used by the app to rewrite device identity during recovery
+    characteristics:
+      # The recovery flow touches the same …090aa9 characteristics it rewrites in
+      # the primary service (per the app's sensor-recovery flow).
+      - uuid: "ef090001-11d6-42ba-93b8-9dd7ec090aa9"
+        name: DeviceID
+        properties: ["read", "write"]
+        description: "Device ID, rewritten during recovery (0 / 0xFFFFFFFF = uninitialized or flash error)"
+      - uuid: "ef09000d-11d6-42ba-93b8-9dd7ec090aa9"
+        name: MACAddress
+        properties: ["read", "write"]
+        description: "MAC address, rewritten during recovery"
+      - uuid: "ef090004-11d6-42ba-93b8-9dd7ec090aa9"
+        name: SampleInterval
+        properties: ["read", "write"]
+        description: "Logging sample interval, written during recovery"
+      - uuid: "ef090005-11d6-42ba-93b8-9dd7ec090aa9"
+        name: AdvertisingInterval
+        properties: ["read", "write"]
+        description: "Advertising interval (625 us units), written during recovery"
+      - uuid: "ef090003-11d6-42ba-93b8-9dd7ec090aa9"
+        name: TxPower
+        properties: ["read", "write"]
+        description: "TX power; the recovery flow sets value 4 when re-activating a sensor"
 
 advertising:
   discovery_method: service_uuid_and_name
@@ -131,38 +340,92 @@ advertising:
       size: variable
       description: Manufacturer-specific payload data
 
-data_format:
-  battery:
-    encoding: u16le
-    scale: 0.001
-    unit: V
-    byte_offset: 0
-    size: 2
-    description: Battery voltage
-  temperature:
-    encoding: u16le
-    scale: 0.01
-    unit: °C
-    byte_offset: 0
-    size: 2
-  humidity:
-    encoding: u16le
-    scale: 0.01
-    unit: "%RH"
-    byte_offset: 0
-    size: 2
-  revision:
-    encoding: ascii
-    format: "{b[0]:03d}_{b[1]:03d}.{b[2]:03d}_{b[3]:03d}.{b[4]:03d}_{b[5]:03d}.{b[6]:03d}"
-  bulk_sample:
-    description: |
-      Each sample is 4 bytes. Bulk data: [4-byte u32le timestamp] + [N × 4-byte sample records].
-      Each sample record: byte[0]=type prefix, byte[1..3] encoded temp/humidity value.
-      Stop token: 0xFFFFFFFF marks end of valid data.
-      TLV-style: type_prefix byte determines interpretation (65=standard reading).
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  data_format:
+    battery:
+      size: 4
+      v2:
+        battery_mv: {byte_offset: 0, size: 2, encoding: int16le, unit: mV}
+        temperature_at_last_battery_reading:
+          byte_offset: 2
+          size: 2
+          encoding: int16le
+          description: "Signed V2 field per the vendor API; no universal display scale is inferred here."
+      ht1:
+        battery_voltage: {byte_offset: 0, size: 2, encoding: u16le, scale: 0.001, unit: V}
+        raw_temperature: {byte_offset: 2, size: 2, encoding: u16le, description: "HT1 community-client raw field; not the V2 signed temperature interpretation."}
+    temperature:
+      encoding: int32le
+      scale: 0.01
+      unit: "C"
+      byte_offset: 0
+      size: 4
+      description: Signed 32-bit LE, hundredths of °C (vendor doc; signed matters below 0 °C)
+      official_v2_example: "b2 07 00 00 = 1970 raw = 19.70 C"
+    humidity:
+      encoding: int32le
+      scale: 0.01
+      unit: "%"
+      byte_offset: 0
+      size: 4
+      description: Signed 32-bit LE, hundredths of %RH (vendor doc)
+    revision:
+      encoding: uint8[7]
+      ht1_display_format: "{b[0]:03d}_{b[1]:03d}.{b[2]:03d}_{b[3]:03d}.{b[4]:03d}_{b[5]:03d}.{b[6]:03d}"
+      example: "00 01 02 03 04 05 06"
+      ht1_example_display: "000_001.002_003.004_005.006"
+      v2_layout: "byte 0 = model ID (0 = HTP.xw); bytes 1-6 = detailed version data, not the HT1 display string"
+    trigger:
+      size: 4
+      ht1_hex: "01 00 01 00"
+      v2_rule: "Any 32-bit value is accepted; vendor example 01 00 00 00. The retained trigger_write is the HT1 value and is also valid on V2."
+    bulk_sample:
+      description: |
+        Do not apply one universal history layout across generations. The V2 vendor
+        API marks SampleInterval, Timestamp and both bulk slots RESERVED. The HT1
+        community flow uses a four-byte u32le timestamp header, packed records and
+        0xFFFFFFFF as its stop token; notification chunk boundaries are not record
+        boundaries. The maintained advertisement parser does not prove GATT history
+        layout, so no universal HTP.xw decoder is asserted.
+        Note: the "65 = standard reading type prefix" in sensorpush-bleak is a hardcoded
+        dummy byte that library prepends to select its HT.w (type 65) pack-params —
+        it is NOT a per-record type byte on the wire.
+        The vendor app's model definitions table reports these record widths and
+        scaled-integer ranges: HT1: 4 bytes/sample, gen-1 raw fields (no pack params);
+        HTP.xw: 6 bytes — temperature (-40..140 °C, step 0.0025), humidity
+        (0..100 %RH, step 0.0025), pressure (30000..125000 Pa, step 1); HT.w:
+        4 bytes — temperature (-40..125 °C, step 0.0025), humidity (0..100,
+        step 0.0025); TC.x: 2 bytes — thermocouple temperature (-200..1800 °C,
+        step 0.0625, minimum = probe-disconnected null); Aqua: 1 byte — water
+        present (0..1, step 1, timestamped sample mode). The HTP.xw entry is not
+        promoted to a live V2 GATT format without a capture on firmware that
+        exposes bulk history.
 
-source:
+evidence:
+  vendor_documentation:
+    - "SensorPush Bluetooth API (official 2nd-gen GATT table): https://www.sensorpush.com/bluetooth-api"
   community_libraries:
     - cryptomcgrath/sensorpush-bleak (5★)
     - Bluetooth-Devices/sensorpush-ble
   date_extracted: "2026-07-28"
+
+helpful_urls:
+  - url: "https://www.sensorpush.com/bluetooth-api"
+    title: "SensorPush Bluetooth API (vendor)"
+    description: "Official open GATT table for the 2nd-generation models (HTP.xw, HT.w, TC.x): every characteristic, access mode and encoding."
+  - url: "https://www.home-assistant.io/integrations/sensorpush/"
+    title: "Home Assistant SensorPush integration"
+    description: "Core integration (advertisement-based, built on sensorpush-ble) covering HT1/HT.w/HTP.xw."
+  - url: "https://github.com/Bluetooth-Devices/sensorpush-ble"
+    title: "Bluetooth-Devices/sensorpush-ble"
+    description: "Actively maintained parser library: advertisement decoding and device-type detection for the full model family."
+  - url: "https://github.com/cryptomcgrath/sensorpush-bleak"
+    title: "cryptomcgrath/sensorpush-bleak"
+    description: "Original community GATT client: V1 characteristic table, write-then-read pattern, bulk-history decode."
+  - title: "SensorPush: owner's manuals and user guides"
+    url: "https://www.sensorpush.com/manuals"
+    kind: "vendor_support"
+    description: >
+      Vendor manual index covering the HT1, HT.w and the G1 gateway.

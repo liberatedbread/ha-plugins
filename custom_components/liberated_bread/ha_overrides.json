@@ -310,6 +310,52 @@
       ]
     }
   },
+  "Ember Mug": {
+    "hazardous_commands": ["set_target_temp", "set_target_temp_off"],
+    "entities": {
+      "Target Temperature": {
+        "commands": {}
+      },
+      "Temperature Control": {
+        "commands": {}
+      }
+    }
+  },
+  "HOTWIRED 12V Bluetooth Heated Gear": {
+    "hazardous_commands": ["set_heat"],
+    "entities": {
+      "Heat Level": {
+        "commands": {}
+      }
+    }
+  },
+  "Govee H5080 Smart Plug": {
+    "hazardous_commands": ["turn_on", "turn_off"],
+    "entities": {
+      "Plug Outlet": {
+        "commands": {}
+      }
+    }
+  },
+  "iBBQ / Inkbird BLE Meat Thermometer": {
+    "hazardous_commands": ["set_target_temp"]
+  },
+  "SwitchBot BLE Device Family": {
+    "entities": {
+      "Bot Press": {
+        "state_characteristic": null,
+        "notes": "bot_turn_on / bot_turn_off require two-state switch mode; in one-button mode they perform a plain press. RX replies contain command status, not a power-state value, so Home Assistant keeps command state optimistic instead of decoding status as on/off."
+      }
+    }
+  },
+  "Xiaomi Mi Flora Plant Sensor": {
+    "read_preconditions": {
+      "00001a01-0000-1000-8000-00805f9b34fb": {
+        "characteristic": "00001a00-0000-1000-8000-00805f9b34fb",
+        "command": "enable_realtime"
+      }
+    }
+  },
   "Magic Display": {
     "identification": {
       "local_name_prefix": ""

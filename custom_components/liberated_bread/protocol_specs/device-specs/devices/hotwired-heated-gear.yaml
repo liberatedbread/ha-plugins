@@ -1,6 +1,6 @@
 # HOTWIRED Heated Gear device spec
 # Derived from static analysis of com.hotwired.mec v1.1 (build 8)
-# Deep analysis completed 2026-07-28 — protocol fully decoded from decompiled code.
+# Deep analysis completed 2026-07-28 — protocol fully decoded by static analysis of the vendor app.
 #
 # SAFETY: This device controls resistive heating elements held against the body.
 # Max level confirmed at 10 (0x0A). Never exceed or remove limits.
@@ -10,23 +10,147 @@ device:
   name: "HOTWIRED 12V Bluetooth Heated Gear"
   manufacturer: "Comoto Holdings, Inc. (HOTWIRED brand)"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "wearable"
   notes: >
     12V motorcycle heated gear (jacket liner, pant liner, gloves, heating pad).
     Each garment has an independent BLE module. Gloves are paired in the UI.
     Two hardware variants detected: BT-912/BT-712 (both use ffb0-UUID family,
     with fallback support for fee0-UUID family on older modules).
     Protocol uses AA/55 framed 8-byte commands with echo-based acknowledgment.
-    No keep-alive heartbeat — write-with-retry pattern instead.
+    Frames carry NO checksum — an XOR helper exists in the app but is dead
+    code (zero callers anywhere in the BLE path); bytes 3-6 are fixed-zero
+    padding. No keep-alive heartbeat — write-with-retry pattern instead.
+    Multi-device: the app manages up to 5 garment slots simultaneously
+    (in an app-wide paired-garment list) — each garment is an independent BLE peripheral
+    with its own connection; nothing relays commands between garments.
     MAX HEAT LEVEL: 10 (0x0A). DO NOT EXCEED.
     WARNING: No BLE security — any nearby device can control the heat.
     WARNING: Burn/fire/electrical risk — see target.md safety section.
+    ODM: MEC Addheat Co., Ltd. (addheat.com) — the "mec" in
+    com.hotwired.mec. MEC Addheat's own first-party ADDHEAT app
+    (com.anji.mec, updated 2025-08) is the same codebase white-labeled.
+    The cloud backend app.ventureheat.com is still live (probed
+    2026-07-31), so this spec likely covers Venture Heat's Bluetooth
+    HeatSync/AddHeat line and other MEC Addheat white-labels, not just
+    HOTWIRED.
   identification:
-    service_uuids:
-      - "0000ffb0-0000-1000-8000-00805f9b34fb"
-    advertisement_names:
+    # No service UUID: 0xFFB0 is the GATT service after connect, and whether
+    # it is also advertised is not established (discovery.methods notes).
+    # Whole-string names: the advertised local name is the BLE module's
+    # model number, not a prefix a serial is appended to.
+    local_names:
       - "BT-912"
       - "BT-712"
+
+  discovery:
+    methods:
+      - type: "ble_scan"
+        ble:
+          local_name:
+            match: "exact"
+            values: ["BT-912", "BT-712"]
+        notes: >
+          The vendor app applies no scan filter of any kind -- no name, no
+          service UUID -- it lists everything and the user picks; a paired
+          controller is re-found by its stored address. "BT-912" and
+          "BT-712" are the advertised device names the app reads back after
+          a scan to colour its UI, i.e. the generic BLE module's model
+          number, so any product built on the same module advertises one of
+          them. Whether 0xFFB0 appears in the advertisement or only in the
+          GATT table after connect is not established.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: medium
+    notes: >
+      Each garment is an independent BLE module with no provisioning of any
+      kind: it advertises as BT-912 or BT-712 and accepts AA/55 framed commands
+      from anything that connects. The "pairing" in the vendor app is a UI
+      grouping — it associates the left and right glove modules in the app's own
+      state so one slider drives both — and does not create a BLE bond or any
+      binding on the hardware.
+
+      SAFETY: because there is no bond, key or authentication, any device in
+      range can set the heat level. Treat the absence of setup as a hazard to
+      surface to the user, not as a convenience. Never send a level above 10
+      (0x0A).
+    methods:
+      - type: ble_direct
+        description: >
+          Connect over GATT to a garment module and write 8-byte AA/55 framed
+          commands, confirming each by the echoed acknowledgment rather than a
+          heartbeat.
+        verified: false
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Connect the garment to 12V power so its module powers up and advertises."
+            actor: user
+          - action: >
+              Scan for advertisement name BT-912 or BT-712, or for service
+              0000ffb0; fall back to the fee0 service family for older modules.
+            actor: client
+          - action: "Connect over GATT — no bonding is offered or required."
+            actor: client
+          - action: >
+              Write an 8-byte AA/55 framed command and wait for the echoed
+              acknowledgment, retrying on no echo.
+            actor: client
+            expect: "The module echoes the command frame back."
+          - action: >
+              For gloves, repeat for the second module and associate the two in
+              client state; the hardware has no concept of a pair.
+            actor: client
+    factory_reset:
+      applicable: false
+      confidence: high
+      effect: >
+        There is nothing to clear. The module holds no credential, no bond and
+        no persisted configuration — heat level is commanded live and lost on
+        power-down. Disconnecting the garment from 12V returns it to its
+        power-on state, which is the only state it has.
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: >
+        No network is joined and no bond is held, so a new client connects
+        immediately once the previous one disconnects. This is also the failure
+        mode: control is taken, not handed over.
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: >
+        No credentials exist anywhere in this protocol. That is the security
+        finding, not an omission — see the warnings in `device.notes`.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+  variants:
+    - model: "BT-912"
+      uuid_family: "ffb0"
+      progress_color: "blue"
+      notes: "Primary variant — blue UI progress bar"
+    - model: "BT-712"
+      uuid_family: "ffb0"
+      progress_color: "blue"
+      notes: "Secondary variant — same UUIDs, blue progress bar"
+    - model: "Unknown (fallback)"
+      uuid_family: "fee0"
+      progress_color: "yellow"
+      notes: "Older revision using fee1/fee2 characteristics — yellow progress bar"
 
 services:
   - uuid: "0000ffb0-0000-1000-8000-00805f9b34fb"
@@ -42,6 +166,33 @@ services:
           Device echoes frame back on notify characteristic as ACK.
           Also check fallback: 0000fee2-0000-1000-8000-00805f9b34fb
           for older hardware revisions.
+        commands:
+          set_heat:
+            description: >
+              Set heat on/off and level. Frame is
+              [0xAA][status][level][0x00 x4][0x55] — worked examples from the
+              stock app: OFF = AA00000000000055, ON level 1 =
+              AA01010000000055, ON level 5 = AA01050000000055, ON level 10 =
+              AA010A0000000055. The device echoes the exact frame back on the
+              notify characteristic as its acknowledgment; the stock app
+              retransmits after 3 s if no matching echo arrives.
+            verification: "reported"
+            template: [0xAA, "{status}", "{level}", 0x00, 0x00, 0x00, 0x00, 0x55]
+            parameters:
+              status:
+                type: "uint8"
+                min: 0
+                max: 1
+                labels: ["Off", "On"]
+                default: 1
+                description: >
+                  Power state. Defaulted to ON so a level control sends only
+                  the level; level 0 turns the element off either way.
+              level:
+                type: "uint8"
+                min: 0
+                max: 10
+                description: "Heat level, 0-10 (0 = off/clamp, 10 = max)."
       - uuid: "0000ffb2-0000-1000-8000-00805f9b34fb"
         name: "Status Notify"
         properties: ["read", "notify"]
@@ -51,11 +202,98 @@ services:
           Type 2 (CC prefix): Status report with battery/temperature.
           CC format: CC <STATUS> <TEMPS> <BATTERY> <TEMP> <CONTROL>.
           Enable notifications via CCCD 00002902-0000-1000-8000-00805f9b34fb.
+          Connection order in the stock app: it issues readCharacteristic on
+          ffb2 during service discovery BEFORE enabling notifications
+          (per the app's BLE service).
           Also check fallback: 0000fee1-0000-1000-8000-00805f9b34fb.
+          FRAME SELECTION: `format` describes the CC status report only, and
+          `format_match` says so: an AA-prefixed notification is the echo of
+          the last write and its bytes mean something else. Offsets are from the app's status parser (six
+          bytes, one field each); the app decodes the battery byte as two
+          bit groups and reads nothing from the temperature byte, so the
+          temperature scaling is a hypothesis. Nothing here has been read
+          back from hardware by this project.
+        format_match:
+          offset: 0
+          value: 0xCC
+          notes: "CC = status report. AA = echo of the last write, not decoded."
+        format:
+          - offset: 0
+            length: 1
+            name: "frame_type"
+            type: "uint8"
+            values:
+              0xCC: "status_report"
+              0xAA: "command_echo"
+            notes: "Only the status report is laid out below."
+          - offset: 1
+            length: 1
+            name: "power_state"
+            type: "uint8"
+            values:
+              0: "off"
+              1: "on"
+          - offset: 2
+            length: 1
+            name: "heat_level"
+            type: "uint8"
+            notes: "0-10, the current heat step."
+          - offset: 3
+            length: 1
+            name: "battery_status"
+            type: "uint8"
+            mask: 0x07
+            device_class: "battery"
+            notes: >
+              The low three bits of a packed byte: a five-step gauge, 0 =
+              empty, 1 = 25 %, 2 = 50 %, 3 = 75 %, 4 = 100 %. The upper
+              nibble (battery_present below) is a battery-present / charger
+              flag, so the raw byte 0x14 reads "present, full".
+          - offset: 3
+            length: 1
+            name: "battery_present"
+            type: "uint8"
+            mask: 0xF0
+            notes: >
+              Upper nibble of the battery byte: 0 = no battery shown,
+              non-zero = present. The app treats it as a flag; which values
+              mean "charging" is not established.
+          - offset: 4
+            length: 1
+            name: "internal_temp_raw"
+            type: "uint8"
+            unit: "C"
+            device_class: "temperature"
+            notes: >
+              Device internal temperature. The app never displays it, so
+              the unit and scale are inferred (0x20 = 32 reads plausibly as
+              whole degrees C) — hypothesis until bench-tested.
+          - offset: 5
+            length: 1
+            name: "control_state"
+            type: "uint8"
+            notes: "Unused by the app; meaning unknown."
 
-  # Fallback service for older hardware variant
-  - uuid: "0000ffb0-0000-1000-8000-00805f9b34fb"
-    name: "HOTWIRED Heated Gear Control Service (alt characteristics)"
+# The set_heat frame lives on the ffb1 characteristic as a real command with a
+# template — see it there. It was documented here as well, in a top-level
+# `commands:` block whose byte-by-byte `frame:` table no consumer reads, so the
+# one entity that exists to set the heat level had nothing to send. Everything
+# that block carried (the worked hex examples, the echo acknowledgment, the
+# 3-second retransmit) is stated in the command's description.
+
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  fallback_characteristics:
+    description: >
+      The older hardware revision's fee1/fee2 characteristics. Their parent
+      service UUID is NOT known: the app never references a 0000fee0
+      service; it matches fee1/fee2 while iterating ALL discovered services
+      (per the app's BLE service), and a client must do the same. They used
+      to sit under a second copy of the ffb0 service as a grouping
+      placeholder, which read as a claim that the module has two ffb0
+      services; they live here instead. The climate entity names them as
+      fallback_characteristic / fallback_state_characteristic.
     characteristics:
       - uuid: "0000fee2-0000-1000-8000-00805f9b34fb"
         name: "Command Write (fallback)"
@@ -68,149 +306,107 @@ services:
         properties: ["read", "notify"]
         notes: >
           Alternate notify characteristic for older hardware revision.
-          Same response format as ffb2.
+          Response format assumed same as ffb2 but UNPROVEN — the stock
+          app enables notifications only on ffb2 and discards fee1 values
+          without parsing (per the app's BLE service).
 
-commands:
-  set_heat:
-    description: "Set heat on/off and level"
-    write_characteristic: "0000ffb1-0000-1000-8000-00805f9b34fb"
-    fallback_characteristic: "0000fee2-0000-1000-8000-00805f9b34fb"
-    frame:
-      - byte: 0
-        value: "0xAA"
-        description: "Frame header"
-      - byte: 1
-        name: "status"
-        values:
-          - "0x00": "OFF"
-          - "0x01": "ON"
-        description: "Power state"
-      - byte: 2
-        name: "level"
-        min: "0x00"
-        max: "0x0A"
-        description: "Heat level 0-10 (0=OFF/clamp, 10=max)"
-      - bytes: "3-6"
-        value: "0x00000000"
-        description: "Reserved padding"
-      - byte: 7
-        value: "0x55"
-        description: "Frame footer"
-    examples:
-      - name: "OFF"
-        hex: "AA00000000000055"
-      - name: "ON level 1"
-        hex: "AA01010000000055"
-      - name: "ON level 5"
-        hex: "AA01050000000055"
-      - name: "ON level 10 (max)"
-        hex: "AA010A0000000055"
-    ack:
-      type: "echo"
-      description: "Device echoes exact frame back on notify characteristic to acknowledge"
-    retry:
-      enabled: true
-      timeout_ms: 3000
-      description: "Retransmit after 3 seconds if no matching echo received"
+  notifications:
+    characteristic: "0000ffb2-0000-1000-8000-00805f9b34fb"
+    fallback_characteristic: "0000fee1-0000-1000-8000-00805f9b34fb"
+    cccd: "00002902-0000-1000-8000-00805f9b34fb"
+    types:
+      - name: "command_echo"
+        prefix: "AA"
+        format: "AA <STATUS> <LEVEL> 00 00 00 00 55"
+        description: "Exact echo of last write command — serves as acknowledgment"
+      - name: "status_report"
+        prefix: "CC"
+        format: "CC <STATUS> <TEMPS> <BATTERY> <TEMP> <CONTROL>"
+        description: "Unsolicited periodic status report"
+        fields:
+          - offset: "2-4"
+            name: "status"
+            description: "00=OFF, 01=ON"
+          - offset: "4-6"
+            name: "temps"
+            description: "Current heat level (00-0A hex)"
+          - offset: "6-8"
+            name: "battery"
+            description: >
+              Battery status byte. Parsed as binary:
+              bits 0-3: charging flag (0=absent, non-zero=present)
+              bits 5-7: level 0-4 mapping to 0/25/50/75/100% — as
+              implemented (the app's control screen parses
+              hexString2binaryString(...).substring(5); likely intended
+              bits 4-7 — the app's off-by-one). Harmless either way:
+              observed values only reach 4.
+          - offset: "8-10"
+            name: "temp"
+            description: "Internal temperature (unused by stock app)"
+          - offset: "10-12"
+            name: "control"
+            description: "Control state (unused by stock app)"
 
-notifications:
-  characteristic: "0000ffb2-0000-1000-8000-00805f9b34fb"
-  fallback_characteristic: "0000fee1-0000-1000-8000-00805f9b34fb"
-  cccd: "00002902-0000-1000-8000-00805f9b34fb"
-  types:
-    - name: "command_echo"
-      prefix: "AA"
-      format: "AA <STATUS> <LEVEL> 00 00 00 00 55"
-      description: "Exact echo of last write command — serves as acknowledgment"
-    - name: "status_report"
-      prefix: "CC"
-      format: "CC <STATUS> <TEMPS> <BATTERY> <TEMP> <CONTROL>"
-      description: "Unsolicited periodic status report"
-      fields:
-        - offset: "2-4"
-          name: "status"
-          description: "00=OFF, 01=ON"
-        - offset: "4-6"
-          name: "temps"
-          description: "Current heat level (00-0A hex)"
-        - offset: "6-8"
-          name: "battery"
-          description: >
-            Battery status byte. Parsed as binary:
-            bits 0-3: charging flag (0=absent, non-zero=present)
-            bits 4-7: level 0-4 mapping to 0/25/50/75/100%
-        - offset: "8-10"
-          name: "temp"
-          description: "Internal temperature (unused by stock app)"
-        - offset: "10-12"
-          name: "control"
-          description: "Control state (unused by stock app)"
+  timing:
+    connect_delay_ms: 500
+    connect_timeout_ms: 10000
+    write_retry_ms: 3000
+    temp_change_debounce_ms: 500
+    glove_sync_debounce_ms: 1000
+    keep_alive: "none"
+    notes: "No periodic heartbeat — device echoes writes for ACK, sends unsolicited CC status reports"
 
-timing:
-  connect_delay_ms: 500
-  connect_timeout_ms: 10000
-  write_retry_ms: 3000
-  temp_change_debounce_ms: 500
-  glove_sync_debounce_ms: 1000
-  keep_alive: "none"
-  notes: "No periodic heartbeat — device echoes writes for ACK, sends unsolicited CC status reports"
+  security:
+    bonding: "none"
+    pairing: "none"
+    encryption: "none"
+    authentication: "none"
+    notes: >
+      Device uses connectGatt(autoConnect=false) with no bonding.
+      Frames are plaintext — no encryption, no challenge-response.
+      Cloud auth (mid/token headers) is for app features only, NOT BLE.
 
-security:
-  bonding: "none"
-  pairing: "none"
-  encryption: "none"
-  authentication: "none"
-  notes: >
-    Device uses connectGatt(autoConnect=false) with no bonding.
-    Frames are plaintext — no encryption, no challenge-response.
-    Cloud auth (mid/token headers) is for app features only, NOT BLE.
+  product_types:
+    - id: "jacket"
+      resource: "R.string.top"
+      description: "Jacket liner — single zone control"
+    - id: "pants"
+      resource: "R.string.bottom"
+      description: "Pant liner — single zone control"
+    - id: "heating_pad"
+      resource: "R.string.heat_pad"
+      description: "Heating pad — single zone control"
+    - id: "gloves"
+      resource: "R.string.left / R.string.right"
+      description: >
+        Gloves — paired zone, always synced together. If the two modules drift
+        to different levels, the app syncs the LOWER one UP to match the higher
+        one (safety-relevant: re-sync never lowers heat without the user).
 
-hardware_variants:
-  - name: "BT-912"
-    uuid_family: "ffb0"
-    progress_color: "blue"
-    notes: "Primary variant — blue UI progress bar"
-  - name: "BT-712"
-    uuid_family: "ffb0"
-    progress_color: "blue"
-    notes: "Secondary variant — same UUIDs, blue progress bar"
-  - name: "Unknown (fallback)"
-    uuid_family: "fee0"
-    progress_color: "yellow"
-    notes: "Older revision using fee1/fee2 characteristics — yellow progress bar"
-
-product_types:
-  - id: "jacket"
-    resource: "R.string.top"
-    description: "Jacket liner — single zone control"
-  - id: "pants"
-    resource: "R.string.bottom"
-    description: "Pant liner — single zone control"
-  - id: "heating_pad"
-    resource: "R.string.heat_pad"
-    description: "Heating pad — single zone control"
-  - id: "gloves"
-    resource: "R.string.left / R.string.right"
-    description: "Gloves — paired zone, always synced together"
-
-safety:
-  max_level: 10
-  max_level_hex: "0x0A"
-  require_user_confirmation: true
-  link_loss_behavior: "device_controlled"
-  notes: >
-    The device firmware controls link-loss behavior — the app does not implement
-    a keep-alive. A replacement client MUST implement its own fail-safe:
-    - Loss of BLE link → command OFF or bounded timeout
-    - Never auto-apply last level on reconnect without explicit user confirmation
-    - "Off" must be reachable in one tap
-    - Current commanded level must be displayed unambiguously at all times
+  safety:
+    max_level: 10
+    max_level_hex: "0x0A"
+    require_user_confirmation: true
+    link_loss_behavior: "device_controlled"
+    notes: >
+      The device firmware controls link-loss behavior — the app does not implement
+      a keep-alive. A replacement client MUST implement its own fail-safe:
+      - Loss of BLE link → command OFF or bounded timeout
+      - Never auto-apply last level on reconnect without explicit user confirmation
+      - "Off" must be reachable in one tap
+      - Current commanded level must be displayed unambiguously at all times
+      Stock-app behavior worth knowing: every ON toggle in the vendor app sends
+      level 10 (full power) — the app's control screen calls control("01", …, 10).
+      A replacement client should pick its own default-on level deliberately
+      rather than copying that.
 
 entities:
   - platform: "climate"
     name: "Heat Level"
-    write_characteristic: "0000ffb1-0000-1000-8000-00805f9b34fb"
+    command_characteristic: "0000ffb1-0000-1000-8000-00805f9b34fb"
     fallback_characteristic: "0000fee2-0000-1000-8000-00805f9b34fb"
+    commands:
+      set_value: "set_heat"
     state_characteristic: "0000ffb2-0000-1000-8000-00805f9b34fb"
     fallback_state_characteristic: "0000fee1-0000-1000-8000-00805f9b34fb"
     min_temp: 0
@@ -220,19 +416,61 @@ entities:
 
   - platform: "sensor"
     name: "Battery Level"
+    device_class: "battery"
     state_characteristic: "0000ffb2-0000-1000-8000-00805f9b34fb"
     value_template: "{{ value[3:4] | int(base=16) | binary }}"
     unit: "%"
-    mapping:
-      - 0: 0
-      - 1: 25
-      - 2: 50
-      - 3: 75
-      - 4: 100
+    state_mapping:
+      value: "battery_status"
+      0: 0
+      1: 25
+      2: 50
+      3: 75
+      4: 100
+    notes: >
+      Binds the gauge bits of the CC status report's battery byte (the
+      field's `mask` strips the present flag) and maps steps 0-4 to a
+      nominal percent. AA echoes are excluded by the characteristic's
+      `format_match`.
 
   - platform: "sensor"
     name: "Internal Temperature"
+    device_class: "temperature"
     state_characteristic: "0000ffb2-0000-1000-8000-00805f9b34fb"
     value_template: "{{ value[4:5] | int(base=16) }}"
-    unit: "°C"
-    notes: "Scale and offset unconfirmed — requires bench testing"
+    unit: "C"
+    state_mapping:
+      value: "internal_temp_raw"
+    notes: >
+      Scale and offset unconfirmed — requires bench testing. The field is
+      declared as whole degrees C as a hypothesis; see the format block.
+      AA echoes are excluded by the characteristic's `format_match`.
+
+helpful_urls:
+  - title: "ADDHEAT app on Google Play"
+    url: "https://play.google.com/store/apps/details?id=com.anji.mec"
+    description: "MEC Addheat's own app: the same codebase as com.hotwired.mec, white-labelled."
+  - title: "Vendor app on the App Store"
+    url: "https://apps.apple.com/app/id1634504597"
+    description: "iOS build of the same controller app."
+  - title: "Venture Heat: Bluetooth gear"
+    url: "https://www.ventureheat.com/pages/bluetooth"
+    description: >-
+      Venture Heat's Bluetooth product line, which this spec likely also covers; the cloud backend
+      app.ventureheat.com is shared.
+  - title: "Venture Heat: motorcycle heated gear guide"
+    url: "https://www.ventureheat.com/pages/motorcycle-guide"
+    kind: "vendor_support"
+    description: "Vendor guide to the 12V motorcycle garments this protocol drives."
+  - title: "MEC Addheat"
+    url: "https://www.addheat.com/"
+    description: "The ODM behind the hardware, and the mec in com.hotwired.mec."
+
+remaining_unknowns:
+  - >
+    Which values of the battery byte's upper nibble mean "charging" as
+    opposed to merely "present".
+  - >
+    The internal temperature byte's unit and scale are a hypothesis (the
+    app never displays it); bench-test against a thermometer before
+    trusting the reading.

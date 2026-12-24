@@ -139,6 +139,30 @@ async def test_async_setup_entry_wifi(hass, monkeypatch) -> None:
     hass.config_entries.async_forward_entry_setups.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_wifi_manager_accepts_setup_metadata(hass) -> None:
+    from custom_components.liberated_bread.wifi.manager import LiberatedBreadWifiManager
+
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    spec = _spec(Protocol.WIFI)
+    manager = LiberatedBreadWifiManager(
+        hass,
+        spec,
+        "wifi-id",
+        "192.0.2.1",
+        80,
+        {},
+        identity={"usn": "device-id"},
+        variant_key="variant",
+        entry=entry,
+    )
+
+    assert manager.identity == {"usn": "device-id"}
+    assert manager.variant_key == "variant"
+    assert manager.entry is entry
+    assert manager.devices["wifi-id"].entities == spec.entities
+
+
 def test_match_device_by_identity() -> None:
     from custom_components.liberated_bread import _match_device_by_identity
 
@@ -161,3 +185,48 @@ def test_service_registration(hass) -> None:
 
     _async_register_services(hass)
     assert hass.services.has_service(DOMAIN, "send_command") is True
+
+
+
+@pytest.mark.asyncio
+async def test_async_setup_entry_resolves_historical_spec_alias(hass, monkeypatch) -> None:
+    from custom_components.liberated_bread import async_setup_entry
+
+    old_name = "SP107E/SP110E LED Controller"
+    canonical_name = "LEDs2RAVE4 / Lunchbox Dream LED (SP107E/SP110E/SPOTLED)"
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_SPEC_NAME: old_name}, entry_id="alias-entry")
+    spec = _spec()
+    spec.device.name = canonical_name
+    monkeypatch.setattr(
+        "custom_components.liberated_bread.spec.loader.load_specs",
+        lambda: {canonical_name: spec},
+    )
+    mock_mgr = MagicMock()
+    mock_mgr.async_start = AsyncMock()
+    manager_args = []
+
+    def _manager(*args, **kwargs):
+        manager_args.append(args)
+        return mock_mgr
+
+    monkeypatch.setattr(
+        "custom_components.liberated_bread.ble.manager.LiberatedBreadManager",
+        _manager,
+    )
+    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=None)
+
+    assert await async_setup_entry(hass, entry) is True
+    assert manager_args[0][3] == canonical_name
+
+
+def test_hue_light_command_names_resolve_to_http_endpoints() -> None:
+    from custom_components.liberated_bread.spec.loader import load_specs
+    from custom_components.liberated_bread.wifi.manager import LiberatedBreadWifiManager
+
+    spec = load_specs()["Philips Hue Bridge"]
+    manager = object.__new__(LiberatedBreadWifiManager)
+    manager.spec = spec
+    light = next(entity for entity in spec.entities if entity.platform == "light")
+
+    for command in light.commands.values():
+        assert manager._endpoint_for_command(command) is not None

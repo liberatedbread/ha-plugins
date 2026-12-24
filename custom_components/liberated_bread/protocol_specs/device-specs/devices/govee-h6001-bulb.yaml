@@ -2,42 +2,94 @@
 # Copyright 2026 Pigs Can Fly Labs LLC
 # SPDX-License-Identifier: Apache-2.0
 #
-# Static analysis of com.govee.home APK (jadx 1.5.1)
+# Static analysis of the Govee Home Android app
 # Cross-referenced with chvolkmann/govee_btled RE
 
 device:
   name: "Govee H6001 Smart Bulb"
   manufacturer: "Govee (Shenzhen Intellirocks Tech / iHoment)"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "light"
+  category_hierarchy: ["light", "led"]
   notes: >
-    BLE-only smart bulb from Govee's legacy bulb family (H6001, H6101, H6104).
+    BLE-only smart bulb from Govee's legacy bulb family (H6001, H6005;
+    H6101/H6104 are sibling classes with a different GATT profile).
     Protocol uses 20-byte fixed packets with XOR checksum in final byte.
-    Three command prefixes: 0xAA (ACK), 0x33 (control), 0xA3 (extended).
+    Command prefixes: 0x33 (control) and 0xAA (ACK/keep-alive — the app
+    sends AA 01 00..00 AB every ~2 s while connected). 0xA3 (extended)
+    exists in the wider Govee family but has not been captured on H6001.
     The app's internal namespace "com.ihoment.base2app" reveals Govee's
     corporate identity as iHoment/Shenzhen Intellirocks.
-    CONFIDENCE: MODERATE for UUIDs (from APK static analysis — the 0xFFE0/0xFFE1
-    UUIDs appear in H6104 and H6101 BleComm classes); HIGH for command format
-    (corroborated by independent RE at github.com/chvolkmann/govee_btled).
+    GATT: service 00010203-0405-0607-0809-0a0b0c0d1910, write char …2b11,
+    notify char …2b10 — from on-device HCI-snoop RE of a real H6001
+    (chvolkmann/govee_btled bluetooth_led.py), the egold555 H6127.md UUID
+    table, and the blog.coding.kiwi GATT dump. In the APK, H6001 routes
+    via OldBulbUtil + the generic com.govee.rgblight path (00010203
+    scheme); the 0xFFE0/0xFFE1 UUIDs belong to the H6101/H6104 BleComm
+    classes, not to H6001.
+    GROUP CONTROL: the Govee Home app can address several bulbs at once —
+    The app's group-control helper writes group commands to characteristic
+    0xFFE1 under service 0xFFE0. That is the H6101/H6104 sibling GATT
+    profile, not the H6001's own 00010203-…-1910 profile, so group control
+    applies to FFE0-family bulbs (app-derived, not hardware-verified on
+    H6001).
+    CONFIDENCE: HIGH for command format and GATT profile (on-device
+    captures, corroborated by multiple independent RE efforts); the
+    advertised name pattern is unconfirmed (siblings advertise
+    ihoment_<model>_<hex>; Minger-branded H6001s exist).
 
   identification:
     service_uuids:
-      - "0000ffe0-0000-1000-8000-00805f9b34fb"
-    local_name_prefix: "Govee_H6001"
+      - "00010203-0405-0607-0809-0a0b0c0d1910"
+    # No source records this bulb's exact advertised name. Sibling legacy
+    # bulbs advertise ihoment_<sku>_<hex> (e.g. ihoment_H6005_664B) and
+    # Minger-branded H6001s exist, so all three forms the app's name
+    # grammar produces for a legacy sku are listed rather than one guess.
+    local_name_prefixes:
+      - "ihoment_H6001"
+      - "Minger_H6001"
+      - "Govee_H6001"
+    manufacturer_data:
+      company_id: 60552
+      company_id_hex: "0xEC88"
+      additional_company_ids: [34818, 34819, 34883]
+      description: >
+        Bytes 88 EC in the manufacturer-specific AD structure — company
+        0xEC88 / 60552 when they lead the payload, 0x88XX when a leading
+        broadcast-version byte shifts them to offset 1 (0x8802, 0x8803,
+        0x8843 seen on Govee lights 2026-08-22). Match on the bytes at
+        payload offset 0 or 1, not on the parsed company id. Full
+        derivation in the discovery block below.
 
   discovery:
     methods:
       - type: "ble_scan"
         ble:
+          local_name:
+            match: "regex"
+            value: "^(ihoment_H6001|Minger_H6001|Govee_H6001)"
           service_uuids:
-            - "0000ffe0-0000-1000-8000-00805f9b34fb"
+            - "00010203-0405-0607-0809-0a0b0c0d1910"
           manufacturer_data:
-            company_id: 63678
+            company_id: 60552
+            additional_company_ids: [34818, 34819, 34883]
             description: >
-              Govee identifies devices by parsing a 'goodsType' byte from the
-              manufacturer-specific data section of the BLE scan record.
-              Bulb family is goodsType=20. The actual encoding is TBD
-              (needs HCI snoop capture).
+              Company ID 0xEC88 (= 60552; magic bytes 88 EC in the
+              manufacturer-specific AD structure — the app's broadcast
+              parser requires them). Newer firmware prepends a
+              broadcast-version byte, pushing 88 EC to payload offset 1
+              and making hosts report company 0x88XX (0x8802, 0x8803,
+              0x8843 observed on Govee WiFi lights 2026-08-22) — match the
+              bytes at offset 0 or 1 rather than the parsed company id.
+              Govee reads a 'goodsType' from this structure, 2 bytes
+              big-endian immediately after the company bytes (AD payload
+              offsets 3-4 with the version byte, 2-3 without); the bulb
+              family is goodsType=20. A previous revision listed 63678
+              (0xF8BE), which matches nothing in the app or any public
+              source.
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -51,7 +103,7 @@ device:
       accepts open BLE writes from any connected central.
     methods:
       - type: "ble_direct"
-        verified: true
+        verified: false
         description: >
           No provisioning needed. Power on, scan, connect, write.
         ble:
@@ -62,51 +114,147 @@ device:
           - action: "Connect to the device and write control commands."
             actor: "client"
     factory_reset:
-      confidence: "medium"
-      effect: "Resets to factory defaults (likely power-cycle sequence)."
+      applicable: true
+      confidence: medium
+      effect: >
+        Clears the bulb's pairing and returns it to its advertising state, so
+        it can be added again as a new device. Nothing else is stored on it.
+      description: >
+        The same power-cycle gesture used across the Govee bulb range. The
+        confirmation is visual and immediate: the bulb flashes and then
+        settles into its slow breathing pattern, which is what the app looks
+        for when adding a device.
       procedures:
-        - name: "Power cycle"
+        - name: "Power-cycle five times"
+          verified: false
+          basis: "Govee's published user documentation for the bulb range."
+          press_count: 5
+          power_state: "on"
+          glyph: "generic/power-cycle.svg"
+          indicator: "The bulb flashes, then breathes slowly."
+          indicator_glyph: "generic/led-flashing.svg"
           steps:
-            - action: "Toggle power rapidly 5 times."
+            - action: "Switch the bulb off and on five times in quick succession at the wall switch or lamp switch."
               actor: "user"
-              expect: "Bulb blinks to confirm reset and re-advertises."
+              expect: "The bulb flashes and then breathes — it is unpaired and discoverable."
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: >
+        The bulb is BLE-only and joins no network, so there is nothing to
+        rejoin. No bond is held: any central may connect once the previous one
+        disconnects.
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: >
+        BLE-only; no WiFi passphrase crosses the link. The bulb accepts open
+        writes from any connected central, so control is available to anyone in
+        range.
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
-  - uuid: "0000ffe0-0000-1000-8000-00805f9b34fb"
+  - uuid: "00010203-0405-0607-0809-0a0b0c0d1910"
     name: "Govee Legacy Bulb Service"
+    notes: >
+      On-device GATT profile of the H6001 (HCI-snoop confirmed). The
+      0xFFE0/0xFFE1 profile listed in earlier revisions belongs to the
+      H6101/H6104 classes in the APK, not to H6001.
     characteristics:
-      - uuid: "0000ffe1-0000-1000-8000-00805f9b34fb"
+      - uuid: "00010203-0405-0607-0809-0a0b0c0d2b11"
         name: "Control Write"
-        properties: ["write", "notify"]
+        properties: ["write", "write_without_response"]
         notes: >
           Primary write characteristic for all control commands.
-          Commands are 20-byte fixed-length packets with XOR checksum.
+          Commands are 20-byte fixed-length packets, byte 19 = XOR of
+          bytes 0-18. Every command below spells its frame out in full:
+          a short write is not a shorter command, it is a rejected one.
+          App sends keep-alive AA 01 00..00 AB every ~2 s while connected.
+          Additional color-mode sub-commands (H6127.md, explicitly
+          deferred to by H6001.md): music 0x01, scene 0x04, DIY 0x0a;
+          mic mode 0x06 in govee_btled's LedMode.
         commands:
           power_on:
-            description: "Turn bulb on. Packet: [0x33, 0x01, 0x01, 0x00...0x00, <xor>]"
+            description: "Turn bulb on. Packet: [0x33, 0x01, 0x01, 0x00*16, <xor>]"
             encoding: "bytes"
-            payload:
-              bytes: [0x33, 0x01, 0x01]
+            value: [0x33, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x33]
           power_off:
-            description: "Turn bulb off. Packet: [0x33, 0x01, 0x00, 0x00...0x00, <xor>]"
+            description: "Turn bulb off. Packet: [0x33, 0x01, 0x00, 0x00*16, <xor>]"
             encoding: "bytes"
-            payload:
-              bytes: [0x33, 0x01, 0x00]
+            value: [0x33, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x32]
           set_brightness:
-            description: "Set brightness 0-255. Packet: [0x33, 0x04, <val>, 0x00*17, <xor>]"
+            description: "Set brightness 0-255 (app maps 1%-100% to ~0x14-0xFE). Packet: [0x33, 0x04, <val>, 0x00*16, <xor>]"
             encoding: "bytes"
-            payload:
-              bytes: [0x33, 0x04, 0x80]
+            template: [0x33, 0x04, "{brightness}", 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, "{checksum}"]
+            parameters:
+              brightness:
+                type: "uint8"
+                min: 0
+                max: 255
+                notes: "Raw wire value. The vendor app maps its 1%-100% slider onto roughly 0x14-0xFE."
+              checksum:
+                type: "uint8"
+                auto: "xor_checksum"
+                checksum_start: 0
+                description: "XOR of the preceding 19 frame bytes; encoder-filled, never a control."
           set_color:
-            description: "Set RGB color. Packet: [0x33, 0x05, 0x02, <R>, <G>, <B>, 0x00*14, <xor>]"
+            description: "Set RGB colour (mode byte 0x02 = manual). Packet: [0x33, 0x05, 0x02, <R>, <G>, <B>, 0x00*13, <xor>]"
             encoding: "bytes"
-            payload:
-              bytes: [0x33, 0x05, 0x02, 0xFF, 0xFF, 0xFF]
+            template: [0x33, 0x05, 0x02, "{red}", "{green}", "{blue}", 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, "{checksum}"]
+            parameters:
+              red: { type: "uint8", min: 0, max: 255 }
+              green: { type: "uint8", min: 0, max: 255 }
+              blue: { type: "uint8", min: 0, max: 255 }
+              checksum:
+                type: "uint8"
+                auto: "xor_checksum"
+                checksum_start: 0
+                description: "XOR of the preceding 19 frame bytes; encoder-filled, never a control."
+          set_color_white:
+            description: >
+              White / color-temperature control via fixed warm/cold shades
+              (not arbitrary Kelvin). Packet: [0x33, 0x05, 0x02, 0xFF, 0xFF,
+              0xFF, 0x01, <shade R>, <shade G>, <shade B>, 0x00*9, <xor>] —
+              the 0x01 flag selects the warm/cold-white LED set. The shade
+              triple is picked from the vendor's fixed table rather than
+              computed from a Kelvin value (govee_btled set_color_white).
+            encoding: "bytes"
+            template: [0x33, 0x05, 0x02, 0xFF, 0xFF, 0xFF, 0x01, "{shade_red}", "{shade_green}", "{shade_blue}", 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, "{checksum}"]
+            parameters:
+              shade_red: { type: "uint8", min: 0, max: 255 }
+              shade_green: { type: "uint8", min: 0, max: 255 }
+              shade_blue: { type: "uint8", min: 0, max: 255 }
+              checksum:
+                type: "uint8"
+                auto: "xor_checksum"
+                checksum_start: 0
+                description: "XOR of the preceding 19 frame bytes; encoder-filled, never a control."
+          keep_alive:
+            description: "Connection keep-alive, sent every ~2 s (H6127.md). Packet: [0xAA, 0x01, 0x00*17, 0xAB]"
+            encoding: "bytes"
+            value: [0xAA, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAB]
+
+      - uuid: "00010203-0405-0607-0809-0a0b0c0d2b10"
+        name: "Control Notify"
+        properties: ["read", "notify"]
+        notes: >
+          Read/notify characteristic paired with …2b11 (ACKs and
+          responses).
 
   - uuid: "0000fd00-0000-1000-8000-00805f9b34fb"
     name: "Govee OTA Service"
     notes: >
-      Firmware update service. Not needed for control.
+      Firmware update service. Not needed for control. Present in the APK
+      (the app's first-generation OTA manager) and H6001 gained OTA capability in newer firmware,
+      but no public H6001 GATT dump confirms 0xfd00 on-device — treat as
+      unverified.
     characteristics:
       - uuid: "0000fd01-0000-1000-8000-00805f9b34fb"
         name: "OTA Write"
@@ -115,21 +263,80 @@ services:
         name: "OTA Notify"
         properties: ["notify"]
 
-features: []
+features:
   # light_control omitted — not in schema feature enum.
-  # Standard RGB bulb with dimming. No color temperature control confirmed.
+  # Standard RGB bulb with dimming. White/CT control exists via fixed
+  # warm/cold shades (set_color_white command), not arbitrary Kelvin.
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["vendor_ble"]
+      transport: "ble"
+      services:
+        - "0000fd00-0000-1000-8000-00805f9b34fb"
+      image:
+        signing: "unknown"
+        source: "vendor_cloud"
+        notes: "Delivered by the Govee Home app; no public images are known."
+      enter:
+        how: "unknown"
+        notes: "The OTA opcodes on fd01/fd02 were not recovered, so no entry command is declared."
+      dfu_mode:
+        notes: "Not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "hypothesis"
+      notes: >
+        The 0xfd00 service (write fd01, notify fd02) is the Govee app's
+        first-generation OTA path; govee-rgbic-light places the same path on
+        the H605x lamp line. That H6001 firmware carries it is app-derived
+        only: no public H6001 GATT dump shows 0xfd00 on-device, and newer
+        H6001 firmware is only reported to have gained OTA.
 
 entities:
   - platform: "light"
     name: "Bulb"
     features: ["brightness", "color"]
     commands:
-      power_on: "power_on"
-      power_off: "power_off"
+      turn_on: "power_on"
+      turn_off: "power_off"
       set_brightness: "set_brightness"
       set_color: "set_color"
 
-references:
-  - "https://github.com/chvolkmann/govee_btled"
-  - "https://github.com/egold555/Govee-Reverse-Engineering"
-  - "https://blog.coding.kiwi/reverse-engineering-govee-smart-lights/"
+helpful_urls:
+  - title: "chvolkmann/govee_btled"
+    url: "https://github.com/chvolkmann/govee_btled"
+    description: >-
+      Python client for the legacy Govee BLE bulbs; bluetooth_led.py is the cross-reference for this
+      spec's command set, including set_color_white.
+  - title: "egold555/Govee-Reverse-Engineering"
+    url: "https://github.com/egold555/Govee-Reverse-Engineering"
+    description: >-
+      Community protocol notes for Govee devices. H6127.md supplies the UUID table and the
+      colour-mode sub-commands this spec defers to.
+  - title: "Reverse-engineering Govee smart lights"
+    url: "https://blog.coding.kiwi/reverse-engineering-govee-smart-lights/"
+    description: >-
+      Write-up including the GATT dump this spec's service layout was cross-checked against.
+  - title: "jonahclarsen/bluetooth_lights_controller"
+    url: "https://github.com/jonahclarsen/bluetooth_lights_controller"
+    description: "Third-party controller for these bulbs."
+  - title: "Rolandjg/Govee-bulb-control"
+    url: "https://github.com/Rolandjg/Govee-bulb-control"
+    description: >-
+      Controller tested on H6001 hardware, which makes it the closest thing to a hardware
+      confirmation for this model.
+  - title: "axelson/govee_phx"
+    url: "https://github.com/axelson/govee_phx"
+    description: "Elixir controller for Govee BLE bulbs."
+  # timniklas/hass-govee-ble-lights was deleted upstream (404 as of
+  # 2026-08); forks survive.
+  - title: "Home Assistant Govee lights local integration"
+    url: "https://www.home-assistant.io/integrations/govee_light_local/"
+    description: >-
+      Context for other Govee models with the local Wi-Fi LAN API. The H6001 is
+      BLE-only and does not support that API; use the BLE protocol documented here.
+  - title: "Govee H6001 LED bulb user manual (Internet Archive)"
+    url: "https://web.archive.org/web/20220102191855/https://manuals.plus/govee/h6001-bluetooth-rgbww-led-bulb-manual"
+    kind: "manual"
+    description: >
+      Archived copy — the live host refuses automated requests.

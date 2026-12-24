@@ -42,7 +42,11 @@ class LiberatedBreadEntity(CoordinatorEntity[LiberatedBreadManager], Entity):
     @property
     def available(self) -> bool:
         device = self.coordinator.devices.get(self._device_address)
-        return device is not None and device.service_info is not None
+        return (
+            device is not None
+            and device.service_info is not None
+            and getattr(device, "available", True)
+        )
 
     def mapped_state(self, key: str = "value") -> object:
         """Return a decoded mapped state value for this entity."""

@@ -58,7 +58,9 @@ class LiberatedBreadSwitchEntity(LiberatedBreadEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
-        command = self._entity_def.commands.get("turn_on")
+        command = self._entity_def.commands.get("turn_on") or self._entity_def.commands.get(
+            "press"
+        )
         if command:
             await self.coordinator.write_command(
                 self._device_address, None, None, command, {"value": 1, "enabled": 1}
@@ -68,7 +70,9 @@ class LiberatedBreadSwitchEntity(LiberatedBreadEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the switch off."""
-        command = self._entity_def.commands.get("turn_off")
+        command = self._entity_def.commands.get("turn_off") or self._entity_def.commands.get(
+            "press"
+        )
         if command:
             await self.coordinator.write_command(
                 self._device_address, None, None, command, {"value": 0, "enabled": 0}

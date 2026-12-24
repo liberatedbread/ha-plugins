@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import UnitOfTemperature
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -52,6 +54,10 @@ class LiberatedBreadSensorEntity(LiberatedBreadEntity, SensorEntity):
             except ValueError:
                 self._attr_device_class = entity_def.device_class
         self._attr_native_unit_of_measurement = _normalize_unit(entity_def.unit)
+        if entity_def.device_class == "temperature":
+            self._attr_suggested_display_precision = _display_decimals(
+                entity_def.extensions.get("precision")
+            )
 
     @property
     def native_value(self) -> object:
@@ -74,10 +80,26 @@ class LiberatedBreadWifiSensorEntity(LiberatedBreadWifiEntity, SensorEntity):
             except ValueError:
                 self._attr_device_class = entity_def.device_class
         self._attr_native_unit_of_measurement = _normalize_unit(entity_def.unit)
+        if entity_def.device_class == "temperature":
+            self._attr_suggested_display_precision = _display_decimals(
+                entity_def.extensions.get("precision")
+            )
 
     @property
     def native_value(self) -> object:
         return self.mapped_state("value")
+
+
+def _display_decimals(precision: object) -> int:
+    if precision is None:
+        return 2
+    try:
+        increment = float(precision)
+        if increment <= 0 or not math.isfinite(increment):
+            return 2
+        return max(0, round(-math.log10(increment)))
+    except (TypeError, ValueError):
+        return 2
 
 
 def _normalize_unit(unit: str | None) -> str | None:

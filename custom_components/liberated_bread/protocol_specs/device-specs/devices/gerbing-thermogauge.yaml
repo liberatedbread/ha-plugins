@@ -4,7 +4,7 @@
 #
 # UUIDs and GATT profile extracted from ThermoGauge.Core.dll via
 # ECMA-335 metadata parser + IL disassembler (static analysis).
-# All 10 UUIDs authoritatively mapped to field names in Model::.ctor.
+# All 10 UUIDs mapped to their roles from the app's device-model constructor.
 # All 4 data formats decoded from IL bytecode.
 #
 # Source: com.gyde.thermogauge.apk (Xamarin.Forms, built 2020-04-23)
@@ -14,8 +14,10 @@ device:
   name: "Gerbing / GYDE ThermoGauge Heated Clothing Controller"
   manufacturer: "GYDE (Gerbing Heated Clothing)"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
-  model: "coreheat7"
+  category: "wearable"
   notes: >
     BLE controller for Gerbing heated clothing. Supports dual-channel
     heat control (2 independent zones) and dual temperature sensor
@@ -36,7 +38,8 @@ device:
 
     TEMP READ FORMAT: 1 byte, unsigned. Display: ceil((raw/2+85)/5)*5.
       Units: inferred °F (raw=0→85, raw=142≈156, raw=255≈215).
-      TempControl mode active when 60 <= raw < 142 (~115-155°F).
+      TempControl mode active when 60 <= raw < 142 (~115-155°F) AND
+      heat outputs > 0 (the app's temperature-control-mode predicate).
 
     BATTERY: 1 byte, 0-100%, standard SIG Battery Level (0x2A19).
 
@@ -46,20 +49,53 @@ device:
 
     SCAN FILTER: name Contains("Gerbing") || Contains("Gyde").
       Not a prefix match — substring anywhere in advertised name.
-      Auto-reconnect on device.ID match.
+      Auto-reconnect on device.ID match. The app scans NAME-ONLY —
+      it never filters by service UUID, so the advertisement contents
+      are unknown from the binary and identification.service_uuids /
+      discovery.ble.service_uuids are UNVERIFIABLE for Thermogauge
+      hardware. The sibling Snooz device advertises the HEAT service
+      729f0608-… (not the temp service), so scanning by ab06bd90-…
+      may well miss real devices — scan by name.
 
-    BATTERY SAVER: <20% triggers heat clamp to max 20 (7.4V only,
-      12V exempt). >=40% deactivates saver.
+    POLL LOOP: the app polls characteristics round-robin
+      (GetNextCharacteristicToPoll cycles channel index
+      1..NumDeviceOutputs) in addition to registering ValueUpdated —
+      device-side notify vs poll-only is unconfirmed.
+
+    TOKEN-AUTH SURFACE: the shared OEM module natively supports a
+      SET_TOKEN command (command id 6, per pysnooz's Snooz command
+      table) that the Thermogauge app never exercises. On Snooz, an
+      8-byte pairing token rides in the BLE manufacturer data
+      (pysnooz advertisement parsing). Whether Thermogauge firmware
+      implements or requires token auth is unknown — no auth was
+      needed in the app.
+
+    BATTERY SAVER: level <=20% triggers heat clamp to max 20 (7.4V only,
+      12V exempt). The app's battery-level setter compares with "greater
+      than 20", so exactly 20% clamps too. >=40% deactivates saver.
+
+    SHARED OEM MODULE: the Snooz white-noise machine ships the identical
+      custom service 729f0608-… with the same chars 90759319-… (write)
+      and 80c37f00-… (read/notify) — live-hardware cross-confirmation of
+      this UUID family (HA core snooz integration; pysnooz 0.8.6 writes
+      [command_id, …data] frames). Frame semantics are per-product
+      firmware (Snooz: 2-byte commands; Thermogauge: raw 1-byte level) —
+      do NOT port Snooz command tables to Gerbing hardware.
 
     CONFIDENCE: HIGH for all UUIDs and data formats — every value
     backed by ldstr→stfld IL pairs (UUIDs) or IL bytecode ops (formats).
-    Remaining unknowns: actual temp units (inferred °F), notify support
-    vs poll-only, firmware heat clamping above 100.
+    Characteristic *usage* is provable statically (heat chars written +
+    read back; temp/battery read); the advertised property bits are
+    per-product firmware — the Snooz GATT dump shows the same UUIDs with
+    different bits (90759319 write-only, 80c37f00 read+notify), so the
+    properties below list proven usage and notify needs a Thermogauge
+    GATT dump. Remaining unknowns: actual temp units (inferred °F),
+    notify support vs poll-only, firmware heat clamping above 100.
 
   identification:
-    local_name_contains:
-      - "Gerbing"
-      - "Gyde"
+    # No name key here on purpose: the app's scan filter is a case-sensitive
+    # SUBSTRING test for "Gerbing" or "Gyde", and identification has no
+    # contains form -- the discovery matcher below carries it.
     service_uuids:
       - "ab06bd90-cc16-11e4-8830-0800200c9a66"
       - "729f0608-496a-47fe-a124-3a62aaa3fbc0"
@@ -125,9 +161,16 @@ device:
       issued_to_client: []
       notes: "BLE GATT. No auth or pairing in app source."
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
   variants:
     - model: "coreheat7"
-      notes: "7.4V battery. Subject to battery-saver heat clamp below 20%."
+      notes: "7.4V battery. Subject to battery-saver heat clamp at 20% or below."
     - model: "coreheat12"
       identification:
         local_name_contains:
@@ -146,8 +189,8 @@ services:
           Custom characteristic under standard DIS. 1 byte: high nibble =
           number of heat output channels, low nibble = number of temperature
           sensor inputs. e.g., 0x21 = 2 outputs, 1 input. Drives single/
-          dual-channel UI. Nibbles A-F silently fail to parse (app uses
-          int.TryParse per character from X2 format).
+          dual-channel UI. Nibbles A-F silently fail to parse (the app
+          parses each hex digit as a decimal integer).
 
   - uuid: "ab06bd90-cc16-11e4-8830-0800200c9a66"
     name: "Temperature Service"
@@ -157,16 +200,45 @@ services:
     characteristics:
       - uuid: "ab06bd91-cc16-11e4-8830-0800200c9a66"
         name: "Temperature Channel 1"
-        properties: ["read", "notify"]
+        properties: ["read"]
         notes: >
           1 unsigned byte. Display: ceil((raw/2+85)/5)*5, inferred °F.
           Valid control range: 60 <= raw < 142 (~115-155°F).
+          Read usage proven statically; the app also registers
+          ValueUpdated, so notify is likely — but property bits are
+          per-product firmware (see device notes) and need a Thermogauge
+          GATT dump to confirm.
+        format:
+          - offset: 0
+            length: 1
+            name: "temp_raw"
+            type: "uint8"
+            scale: 0.5
+            value_offset: 85
+            unit: "F"
+            notes: >
+              Linear decode is value = raw * 0.5 + 85; on top of that the
+              vendor app rounds UP to the next multiple of 5 for display
+              (ceil(value/5)*5). Units are inferred °F, not confirmed
+              (raw=0 -> 85, raw=142 ≈ 156, raw=255 -> 212.5 shown as 215).
+              TempControl mode is active while 60 <= raw < 142 and heat
+              outputs are above 0.
 
       - uuid: "ab06bd92-cc16-11e4-8830-0800200c9a66"
         name: "Temperature Channel 2"
-        properties: ["read", "notify"]
+        properties: ["read"]
         notes: >
           Same format as Channel 1. Only active on dual-input devices.
+          Same property-bits caveat as Channel 1.
+        format:
+          - offset: 0
+            length: 1
+            name: "temp_raw"
+            type: "uint8"
+            scale: 0.5
+            value_offset: 85
+            unit: "F"
+            notes: "Same decode and inferred-°F caveat as Channel 1."
 
   - uuid: "0000180f-0000-1000-8000-00805f9b34fb"
     name: "Battery Service"
@@ -174,9 +246,19 @@ services:
     characteristics:
       - uuid: "00002a19-0000-1000-8000-00805f9b34fb"
         name: "Battery Level"
-        properties: ["read", "notify"]
+        properties: ["read"]
         notes: >
           Standard SIG Battery Level. 1 unsigned byte, 0-100%.
+          Read usage proven statically; notify unconfirmed (property
+          bits are per-product firmware — see device notes).
+        format:
+          - offset: 0
+            length: 1
+            name: "battery_percent"
+            type: "uint8"
+            unit: "%"
+            device_class: "battery"
+            notes: "The SIG-defined layout; reported from the app's read path, not read back here."
 
   - uuid: "729f0608-496a-47fe-a124-3a62aaa3fbc0"
     name: "Heat Control Service"
@@ -187,17 +269,37 @@ services:
     characteristics:
       - uuid: "90759319-1668-44da-9ef3-492d593bd1e5"
         name: "Heat Channel 1"
-        properties: ["read", "write", "notify"]
+        properties: ["read", "write"]
         notes: >
           1 byte: (byte)heat_level where heat_level is a float 0-100.
           Write: new byte[1] { (byte)value }. Same byte format for read.
           Labels: <=25=LO, <=50=MED, <=75=HI, >75=EXTRM.
+          Write + read-back usage proven statically; notify unconfirmed —
+          on the sibling Snooz device this exact UUID is write-only
+          (property bits are per-product firmware, see device notes).
+        format:
+          - offset: 0
+            length: 1
+            name: "heat_percent"
+            type: "uint8"
+            unit: "%"
+            notes: >
+              0-100; the app does not clamp above 100 and firmware behavior
+              there is untested — treat >100 as unsafe.
 
       - uuid: "80c37f00-cc16-11e4-8830-0800200c9a66"
         name: "Heat Channel 2"
-        properties: ["read", "write", "notify"]
+        properties: ["read", "write"]
         notes: >
           Same format as Channel 1. Only active on dual-output devices.
+          Same property-bits caveat as Channel 1 (on Snooz this UUID is
+          read+notify — per-product firmware).
+        format:
+          - offset: 0
+            length: 1
+            name: "heat_percent"
+            type: "uint8"
+            unit: "%"
 
 payload_formats:
   DeviceType:
@@ -238,6 +340,7 @@ entities:
   - platform: "number"
     name: "Heat Level 1"
     icon: "mdi:heat-wave"
+    unit: "%"
     min: 0
     max: 100
     step: 1
@@ -247,6 +350,7 @@ entities:
   - platform: "number"
     name: "Heat Level 2"
     icon: "mdi:heat-wave"
+    unit: "%"
     min: 0
     max: 100
     step: 1
@@ -256,13 +360,13 @@ entities:
   - platform: "sensor"
     name: "Temperature 1"
     device_class: "temperature"
-    unit: "°F"
+    unit: "F"
     state_characteristic: "ab06bd91-cc16-11e4-8830-0800200c9a66"
 
   - platform: "sensor"
     name: "Temperature 2"
     device_class: "temperature"
-    unit: "°F"
+    unit: "F"
     state_characteristic: "ab06bd92-cc16-11e4-8830-0800200c9a66"
 
   - platform: "sensor"
@@ -270,3 +374,35 @@ entities:
     device_class: "battery"
     unit: "%"
     state_characteristic: "00002a19-0000-1000-8000-00805f9b34fb"
+    state_mapping:
+      value: "battery_percent"
+
+helpful_urls:
+  - title: "Home Assistant: snooz integration manifest"
+    url: "https://github.com/home-assistant/core/blob/dev/homeassistant/components/snooz/manifest.json"
+    description: >-
+      Discovery matchers for the Snooz, which ships the identical OEM BLE module and UUID family as
+      the ThermoGauge.
+  - title: "pysnooz 0.8.6"
+    url: "https://pypi.org/project/pysnooz/0.8.6/"
+    description: >-
+      Python client for that shared module, and the source of the command-id table and advertisement
+      parsing this spec cites.
+  - title: "Home Assistant community: driving the Snooz over BLE"
+    url: "https://community.home-assistant.io/t/controlling-snooz-white-noise-machine-with-esp32-and-esphome-ble-client/451542"
+    description: >-
+      Community thread on controlling the same module from ESPHome; practical detail on the shared
+      protocol.
+  - title: "Gerbing ThermoGauge 12V controller"
+    url: "https://web.archive.org/web/20250813042526/https://www.gerbing.com/products/gerbing-thermogauge-12v-bluetooth-temperature-controller"
+    description: "Vendor product page for the controller; model names and voltage variants."
+  - title: "Gerbing: user guides"
+    url: "https://www.gerbing.com/pages/user-guides"
+    kind: "vendor_support"
+    description: >
+      Vendor index of instruction manuals and setup guides for the 12V range, including the Bluetooth Thermogauge this spec documents.
+  - title: "Gerbing 12V heated motorcycle clothing catalogue (PDF)"
+    url: "https://alfresco-heating.com/content/product-pdfs/gerbing-heated-motorcycle-clothing-12-volt-catalog.pdf"
+    kind: "manual"
+    description: >
+      Distributor-hosted catalogue covering the controller range and the 12V wiring rules.

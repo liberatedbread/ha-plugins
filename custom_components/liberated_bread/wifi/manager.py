@@ -17,6 +17,7 @@ from ..spec.models import DeviceSpec, EntityDef, HttpEndpoint
 from .http_client import LiberatedBreadHttpClient
 
 if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +35,10 @@ class LiberatedBreadWifiDevice:
     control_urls: dict[str, str] = field(default_factory=dict)
     state: dict[str, dict[str, Any]] = field(default_factory=dict)
 
+    @property
+    def entities(self) -> list[EntityDef]:
+        return self.spec.entities
+
 
 class LiberatedBreadWifiManager:
     """Manages WiFi device connections and state polling."""
@@ -46,12 +51,19 @@ class LiberatedBreadWifiManager:
         host: str,
         port: int,
         control_urls: dict[str, str],
+        identity: dict[str, str] | None = None,
+        variant_key: str | None = None,
+        entry: ConfigEntry | None = None,
     ) -> None:
         self.hass = hass
         self.spec = spec
         self.device_id = device_id
         self.port = port
         self.control_urls = control_urls
+        self.identity = identity or {}
+        self.variant_key = variant_key
+        # TODO: Use variant_key to expose per-variant entities (for example Wemo Relay).
+        self.entry = entry
         self.client = LiberatedBreadHttpClient(host, port, hass)
         self.host = self.client.host
         self.devices = {
@@ -242,7 +254,7 @@ class LiberatedBreadWifiManager:
         mapped = {
             target: raw.get(source)
             for target, source in entity.state_mapping.items()
-            if source in raw
+            if isinstance(target, str) and isinstance(source, str) and source in raw
         }
         if not mapped and "value" in raw:
             mapped["value"] = raw["value"]

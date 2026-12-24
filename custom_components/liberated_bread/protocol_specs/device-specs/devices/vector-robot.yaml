@@ -5,16 +5,45 @@
 device:
   name: "Vector Robot"
   manufacturer: "Anki / Digital Dream Labs"
-  manufacturer_status: "active"
+  manufacturer_status: "shutdown"
+  testing:
+    status: untested
   protocol: "wifi"
+  category: "robot"
   notes: >
     Desktop companion robot with primary local control over WiFi using gRPC and
     protobuf 3 over TLS on port 443. Discovery uses mDNS service
     _ankivector._tcp.local. Connections require robot certificate pinning and a
     GUID bearer token obtained during onboarding. BLE onboarding uses Anki RTS
-    protocol with CLAD serialization and NaCl/libsodium encryption. The
-    anki_vector Python SDK is available under Apache 2.0 and documents the
-    ExternalInterface service.
+    protocol with CLAD serialization and libsodium encryption (crypto_kx +
+    XChaCha20-Poly1305). The anki_vector Python SDK is available under
+    Apache 2.0 and documents the ExternalInterface service. DDL is widely
+    reported defunct since ~2023 and all official OTA/firmware servers fail
+    DNS (tested 2026-07-31), so robots can no longer pull official OTAs; the
+    anki.bot support portal remains online and still sells Vector AI
+    subscriptions ($11.99/mo or $99.99/yr per robot, verified 2026-08-04 via
+    anki.bot and support.anki.bot article 344). The latest locally verified
+    official production image is 2.0.1.6079: its signed OTA manifest and
+    extracted OS version agree. This proves that image, not the complete
+    official server history. 1.8.1.6051 was the last Gen-1 production build. The dominant community path is wire-pod
+    (kercre123/wire-pod, MIT, 778 stars at verification 2026-08-04), a full
+    local voice server built on DDL's open-sourced vector-cloud that restores
+    voice commands on production Vector 1.0/2.0 robots with no DDL
+    subscription; production robots take a recovery-mode detour (Web
+    Bluetooth flash of DDL's production-signed Escape-Pod-compatible "ep"
+    firmware, then a user-data reset, then local authentication). Packaged
+    installers ship from the separate kercre123/WirePod releases repo
+    (v1.2.18, 2026-05-10: Windows .exe, macOS .dmg, Debian/Ubuntu .deb for
+    amd64/arm64/armhf, Android .apk). For unlocked (OSKR/dev) robots, WireOS
+    (os-vector/wire-os, 3.0.1.32 at verification time) is the fully open
+    firmware option. DDL open-sourced vector-cloud (MIT) and
+    vector-bluetooth before disappearing. In September 2024 the Pennsylvania
+    AG sued DDL and its CEO over more than $4M in unfulfilled robot orders
+    (~14,000 orders Nov 2020-Jan 2024; allegations, not adjudicated). The
+    original companion app (com.anki.victor) is no longer fetchable: APKPure
+    lists the package id with zero downloadable versions, and APKMirror and
+    APKCombo have no copy (checked 2026-08-04) — the Web Bluetooth setup
+    pages are the practical onboarding route now.
   identification:
     mdns_service_type: "_ankivector._tcp.local."
     default_port: 443
@@ -57,7 +86,7 @@ device:
           protocol all carry the same WiFi messages.
         ble:
           advertised_name: "Vector-XXXX"
-          protocol: "Anki RTS (CLAD over BLE, NaCl secretbox after handshake)"
+          protocol: "Anki RTS (CLAD over BLE, XChaCha20-Poly1305 after handshake)"
           write_characteristic: "30619f2d-0f54-41bd-a65a-7588d8c85b45"
           read_characteristic: "7d2a4bda-d29b-4152-b725-2491478c5cd7"
           pairing_required: true
@@ -72,7 +101,7 @@ device:
               protocol: "ble_gatt"
               service: "Anki RTS"
               action: "RtsConnRequest"
-            expect: "RtsChallengeSuccessMessage; all later traffic is NaCl-encrypted."
+            expect: "RtsChallengeSuccessMessage; all later traffic is XChaCha20-Poly1305 encrypted."
           - action: "Request a WiFi scan and present the results to the user."
             actor: "client"
             request:
@@ -96,13 +125,17 @@ device:
                   type: "string"
                   required: true
                   description: "Passphrase in the clear inside the already-encrypted BLE channel."
-                - name: "auth_type"
-                  type: "uint8"
-                  required: true
                 - name: "timeout"
                   type: "uint8"
                   required: true
                   description: "Seconds the robot should spend attempting the join before reporting failure."
+                - name: "auth_type"
+                  type: "uint8"
+                  required: true
+                - name: "hidden"
+                  type: "bool"
+                  required: true
+                  description: "Set when joining a hidden (non-broadcast) SSID."
             expect: "RtsWifiConnectResponse carrying the resulting WiFi state and connect result."
             timeout_seconds: 60
           - action: "Read back the assigned address to confirm the join."
@@ -121,23 +154,36 @@ device:
             expect: "client_token_guid returned; store it with the robot's certificate for gRPC sessions."
             notes: "Only cloud-dependent step. wire-pod issues the token locally instead."
     factory_reset:
-      confidence: "medium"
+      confidence: "high"
       effect: >
-        Clears WiFi credentials, the owner/account association, enrolled faces
-        and the issued client GUID. The ESN (serial) is hardware identity and
-        survives, so the mDNS name and BLE advertisement stay the same.
+        Clear User Data wipes WiFi credentials, the owner/account association,
+        enrolled faces and the issued client GUID. The ESN (serial) is
+        hardware identity and survives, so the mDNS name and BLE advertisement
+        stay the same. Do not confuse the two button procedures: holding the
+        backpack button ~15 s boots Firmware Recovery Mode (factory firmware,
+        shows anki.com/v, KEEPS user data), while Clear User Data is a
+        separate menu path (DDL support articles 383 and 384).
       procedures:
-        - name: "Backpack button held on the charger"
-          hold_seconds: 15
-          indicator: "The screen shows the clear-user-data confirmation and the robot reboots into onboarding."
+        - name: "Clear User Data menu (double-click backpack button)"
+          indicator: "Diagnostics menu appears; after confirming Clear User Data the robot reboots into onboarding (ddl.io/v setup screen)."
           steps:
             - action: "Place the robot on the charger."
               actor: "user"
-            - action: "Press and hold the backpack button for about 15 seconds until the clear-user-data screen appears."
+            - action: "Double-click the backpack button to open the diagnostics menu."
+              actor: "user"
+            - action: "Navigate the menu with the lift and treads to Clear User Data and confirm."
               actor: "user"
             - action: "Wait for the reboot; the robot returns to BLE pairing mode."
               actor: "device"
               timeout_seconds: 180
+        - name: "Firmware Recovery Mode (recovery only, keeps user data)"
+          hold_seconds: 15
+          indicator: "Screen shows anki.com/v; robot boots the factory recovery firmware without deleting user data."
+          steps:
+            - action: "Place the robot on the charger."
+              actor: "user"
+            - action: "Press and hold the backpack button for about 15 seconds until the recovery screen appears."
+              actor: "user"
     rejoin:
       in_place_supported: true
       requires_factory_reset: false
@@ -168,37 +214,256 @@ device:
         - "Robot self-signed TLS certificate (pin it)"
         - "client_token_guid bearer token for gRPC"
       notes: >
-        The passphrase is sent as plaintext inside the NaCl-encrypted BLE
-        session, so confidentiality depends on the handshake having been
-        completed with the on-screen PIN rather than on the field itself.
+        The passphrase is sent as plaintext inside the encrypted BLE session,
+        so confidentiality depends on the handshake having been completed with
+        the on-screen PIN rather than on the field itself.
 
-protocols:
-  wifi_grpc:
-    service: "ExternalInterface"
-    port: 443
-    transport: "HTTP/2 over TLS"
-    serialization: "protobuf 3"
-    authentication:
-      tls: "robot self-signed certificate pinning"
-      bearer: "client_token_guid"
-    rpc_count: 48
-    key_state_rpcs:
-      - "BatteryState"
-      - "VersionState"
-      - "RobotState"
-  rest_gateway:
-    base_path: "/v1"
-    description: "gRPC-gateway JSON endpoints for many unary RPCs."
-  ble_onboarding:
-    name: "RTS"
-    serialization: "CLAD"
-    encryption: "NaCl/libsodium Curve25519 key exchange + secretbox"
-    read_characteristic: "7d2a4bda-d29b-4152-b725-2491478c5cd7"
-    write_characteristic: "30619f2d-0f54-41bd-a65a-7588d8c85b45"
-  sdk:
-    name: "anki_vector Python"
-    license: "Apache-2.0"
-    url: "https://github.com/anki/vector-python-sdk"
+  pairing:
+    required: true
+    confidence: "medium"
+    security_mode: "app_layer"
+    # The BLE link itself is not bonded; RTS runs its own Curve25519
+    # exchange above GATT, and the robot remembers a client's keys at that
+    # layer (RtsConnResponse says FirstTimePair or Reconnection).
+    bonding: "none"
+    pin:
+      source: "device_screen"
+      length: 6
+      notes: >
+        Two credentials, issued in two steps. The six-digit PIN appears on
+        the robot's face once a BLE client connects in pairing mode and is
+        mixed into the RTS session keys — it proves physical possession for
+        Wi-Fi provisioning and for the next step. The credential every gRPC
+        call needs is client_token_guid: the client hands the robot a
+        session token from a token service (RtsCloudSessionRequest over BLE,
+        or the UserAuthentication RPC over TLS, which is what the Anki SDK's
+        configure script calls with the robot's pinned certificate) and the
+        robot returns the GUID. On stock firmware that token came from
+        Anki/DDL's account service; wire-pod (and DDL's paid Escape Pod,
+        the design it copies) issues it locally. Store the GUID with the
+        robot's certificate and ESN.
+    exclusivity:
+      single_bond: false
+      recovery: >
+        Several clients can each hold a GUID: the Anki SDK's configure step
+        names every client by its hostname and was routinely run from more
+        than one machine alongside the phone app. If a stored GUID stops
+        working, the usual cause is a Clear User Data on the robot, after
+        which every client has to authenticate again.
+    unpair:
+      supported: "unknown"
+      notes: >
+        No source read here offers a way to revoke one client's GUID. Clear
+        User Data (setup.factory_reset) drops all of them, along with the
+        Wi-Fi networks, owner association and enrolled faces; Firmware
+        Recovery Mode does not, despite looking like the bigger reset.
+    enter_pairing_mode:
+      required: true
+      advertised_name: "Vector-"
+      advertised_name_match: "prefix"
+      indicator: "The face shows the robot's Vector-XXXX name; the PIN follows once a client connects."
+      procedures:
+        - name: "Double-click the backpack button with the robot on its charger"
+          verified: false
+          basis: >
+            The setup method above and DDL's open-sourced vector-bluetooth
+            onboarding flow; the wire-pod installation wiki uses the same
+            entry. Not replayed on a robot here.
+          power_state: "on"
+          press_count: 2
+          steps:
+            - action: "Place Vector on its charger."
+              actor: "user"
+            - action: "Double-click the button on Vector's back."
+              actor: "user"
+              expect: "The face shows the Vector-XXXX name; the robot is advertising for BLE."
+            - action: "Connect over BLE and run the RTS handshake; read the six-digit PIN off the face into the client."
+              actor: "client"
+      notes: >
+        Only BLE onboarding needs pairing mode. A client that already holds a
+        GUID and the certificate connects over the LAN at any time without
+        touching the robot. On a production robot moving to wire-pod there
+        is one more physical step first: hold the backpack button about 15
+        seconds for recovery mode so the Escape-Pod-compatible "ep" firmware
+        can be applied, then Clear User Data (see local_access.summary).
+    notes: >
+      The gate is client_token_guid, sent as a Bearer header over TLS pinned
+      to the robot's self-signed certificate. Getting one needs a token the
+      robot trusts: on stock production firmware that means Anki/DDL's
+      account and token service, so with that cloud failing or unpaid a
+      production robot cannot be newly authorised; robots that already
+      issued a GUID keep answering it on the LAN. The community route out is
+      wire-pod: after the recovery-mode detour to DDL's production-signed
+      "ep" firmware, the robot trusts a local escape-pod server, and wire-pod
+      plays that role — authorising clients, issuing GUIDs and handing SDK
+      users the certificate and GUID — with no vendor account. Unlocked
+      OSKR/dev robots can run WireOS instead. Basis: the Anki vector-python
+      SDK's configure flow, DDL's vector-bluetooth and vector-cloud, and the
+      wire-pod wiki.
+
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  protocols:
+    wifi_grpc:
+      service: "ExternalInterface"
+      port: 443
+      transport: "HTTP/2 over TLS"
+      serialization: "protobuf 3"
+      authentication:
+        tls: "robot self-signed certificate pinning"
+        bearer: "client_token_guid"
+      rpc_count: 69
+      key_state_rpcs:
+        - "BatteryState"
+        - "VersionState"
+    rest_gateway:
+      base_path: "/v1"
+      description: >
+        gRPC-gateway JSON endpoints for many unary RPCs (49 google.api.http
+        annotations in the proto). SetCubeLights and SetMasterVolume carry no
+        HTTP annotation and are gRPC-only, so they are absent from the list
+        below; the four annotated streaming endpoints
+        (/v1/assume_behavior_control, /v1/audio_feed, /v1/camera_feed,
+        /v1/nav_map_feed) also exist but are omitted here.
+    ble_onboarding:
+      name: "RTS"
+      serialization: "CLAD"
+      encryption: "libsodium crypto_kx (Curve25519) key exchange, PIN mixed into session keys via crypto_generichash, crypto_aead_xchacha20poly1305_ietf (XChaCha20-Poly1305) session cipher"
+      read_characteristic: "7d2a4bda-d29b-4152-b725-2491478c5cd7"
+      write_characteristic: "30619f2d-0f54-41bd-a65a-7588d8c85b45"
+    sdk:
+      name: "anki_vector Python"
+      license: "Apache-2.0"
+      url: "https://github.com/anki/vector-python-sdk"
+
+  grpc_rpcs:
+    - "ProtocolVersion"
+    - "SDKInitialization"
+    - "UserAuthentication"
+    - "DriveWheels"
+    - "MoveHead"
+    - "MoveLift"
+    - "StopAllMotors"
+    - "DriveStraight"
+    - "TurnInPlace"
+    - "SetHeadAngle"
+    - "SetLiftHeight"
+    - "PlayAnimation"
+    - "PlayAnimationTrigger"
+    - "ListAnimations"
+    - "ListAnimationTriggers"
+    - "DisplayFaceImageRGB"
+    - "SetEyeColor"
+    - "GoToPose"
+    - "DockWithCube"
+    - "DriveOffCharger"
+    - "DriveOnCharger"
+    - "FindFaces"
+    - "LookAroundInPlace"
+    - "EnableFaceDetection"
+    - "EnableMarkerDetection"
+    - "EnableMotionDetection"
+    - "CancelFaceEnrollment"
+    - "RequestEnrolledNames"
+    - "UpdateEnrolledFaceByID"
+    - "EraseEnrolledFaceByID"
+    - "EraseAllEnrolledFaces"
+    - "SetFaceToEnroll"
+    - "TurnTowardsFace"
+    - "GoToObject"
+    - "RollObject"
+    - "PopAWheelie"
+    - "PickupObject"
+    - "PlaceObjectOnGroundHere"
+    - "ConnectCube"
+    - "DisconnectCube"
+    - "CubesAvailable"
+    - "FlashCubeLights"
+    - "SetCubeLights"
+    - "ForgetPreferredCube"
+    - "SetPreferredCube"
+    - "DeleteCustomObjects"
+    - "CreateFixedCustomObject"
+    - "DefineCustomObject"
+    - "PhotosInfo"
+    - "Photo"
+    - "Thumbnail"
+    - "DeletePhoto"
+    - "SayText"
+    - "SetMasterVolume"
+    - "ExternalAudioStreamPlayback"
+    - "EventStream"
+    - "AssumeBehaviorControl"
+    - "BehaviorControl"
+    - "CameraFeed"
+    - "AudioFeed"
+    - "NavMapFeed"
+    - "BatteryState"
+    - "VersionState"
+    - "EnableMirrorMode"
+    - "EnableImageStreaming"
+    - "IsImageStreamingEnabled"
+    - "CancelActionByIdTag"
+    - "RollBlock"
+    - "CaptureSingleImage"
+
+  state_models:
+    - name: "BatteryState"
+      description: "Battery voltage, level, and charging state."
+    - name: "VersionState"
+      description: "Robot firmware, OS, engine, and serial identifiers."
+    - name: "RobotState"
+      description: "Position, pose, lift/head angles, motion, carrying, and status fields emitted on EventStream."
+
+helpful_urls:
+  - title: "WireOS"
+    url: "https://github.com/os-vector/wire-os"
+    description: "Actively maintained open firmware for unlocked (OSKR/dev) robots; 3.0.1.32 at verification time. The only fully supported path now that official OTA servers are dead."
+  - title: "wire-pod"
+    url: "https://github.com/kercre123/wire-pod"
+    description: "MIT-licensed local voice server (chipper/TMS/jdocs replacement) built on DDL's open-sourced vector-cloud. Restores voice commands on production Vector 1.0/2.0 with no DDL subscription and issues the onboarding GUID/token locally. 778 stars at verification 2026-08-04."
+  - title: "wire-pod installation wiki"
+    url: "https://github.com/kercre123/wire-pod/wiki/Installation"
+    description: "The production-bot flow: recovery mode (hold backpack button ~15 s), Web Bluetooth pairing in Chrome at wpsetup.keriganc.com, flash of DDL's production-signed Escape-Pod-compatible 'ep' firmware (no Escape Pod purchase needed), clear user data, then authenticate against the local wire-pod instance."
+  - title: "WirePod releases (packaged installers)"
+    url: "https://github.com/kercre123/WirePod/releases"
+    description: "Separate releases repo shipping v1.2.18 (2026-05-10): WirePodInstaller .exe for Windows, .dmg for macOS 11+, .deb for amd64/arm64/armhf Debian/Ubuntu, .apk for Android. Installers are unsigned: SmartScreen, unidentified-developer, unknown-sources and Play Protect warnings are expected."
+  - title: "vector-wirepod-setup web page"
+    url: "https://wpsetup.keriganc.com/"
+    description: "Chrome/Chromium Web Bluetooth page that serves both recovery-mode firmware flashes and robot authentication. The Escape-Pod-compatible 'ep' firmware it applies is a DDL production-signed OTA delivered through this page, not a separately distributed image."
+  - title: "DDL vector-cloud"
+    url: "https://github.com/digital-dream-labs/vector-cloud"
+    description: "DDL's MIT-licensed robot cloud/gateway server, open-sourced alongside vector-bluetooth before the company went dark."
+  - title: "DDL support portal"
+    url: "https://support.anki.bot/"
+    description: "Still online; articles 383/384 document Firmware Recovery Mode vs Clear User Data, article 108 the firmware changelog, article 344 the $11.99/mo or $99.99/yr membership pricing."
+  - title: "PA AG complaint against Digital Dream Labs"
+    url: "https://web.archive.org/web/20250726101421/https://www.attorneygeneral.gov/wp-content/uploads/2024/09/DDL-Combined-Complaint-for-FIling-1.pdf"
+    description: "September 2024 Court of Common Pleas filing: PA AG Henry v. Digital Dream Labs and CEO Hanchar over unfulfilled prepaid robot orders (>$4M in sales, ~14,000 orders Nov 2020-Jan 2024 per the AG's announcement)."
+
+  - title: "Anki Vector quick start manual"
+    url: "https://www.manualslib.com/manual/1509087/Anki-Vector.html"
+    kind: "manual"
+    description: >
+      Surviving copy of the quick start guide. Anki is defunct and Digital Dream Labs' hosting is unreliable.
+services:
+  - uuid: "0000fee3-0000-1000-8000-00805f9b34fb"
+    name: "Vector RTS Onboarding Service"
+    notes: >
+      Firmware-corroborated BLE onboarding service in both 1.6.0.3331d and
+      2.0.1.6079. RTS uses CLAD serialization and the encrypted handshake
+      documented in device.setup; this service declaration adds the parent
+      UUID that was previously missing.
+    characteristics:
+      - uuid: "30619f2d-0f54-41bd-a65a-7588d8c85b45"
+        name: "RTS Write"
+        properties: ["write"]
+        role: "command"
+      - uuid: "7d2a4bda-d29b-4152-b725-2491478c5cd7"
+        name: "RTS Read/Notify"
+        properties: ["read", "notify"]
+        role: "notify"
 
 http_endpoints:
   - method: "POST"
@@ -232,19 +497,27 @@ http_endpoints:
   - method: "POST"
     path: "/v1/battery_state"
     name: "BatteryState"
-    description: "Return battery voltage, charge level, and charging status."
+    description: "Return separate battery voltage, enumerated charge level, and charging-state booleans."
     response_body:
       content_type: "application/json"
       fields:
         - name: "battery_volts"
           type: "number"
-          description: "Battery voltage."
+          unit: "V"
+          description: "Battery voltage as an independent float; not derivable from battery_level."
         - name: "battery_level"
-          type: "integer"
-          description: "Battery level enum."
+          type: "integer | string"
+          description: >
+            Enum 0=unknown, 1=low, 2=nominal, 3=full — NOT percent. The
+            gateway's JSON serializer may emit the numeric value or the
+            corresponding BATTERY_LEVEL_UNKNOWN / BATTERY_LEVEL_LOW /
+            BATTERY_LEVEL_NOMINAL / BATTERY_LEVEL_FULL name; accept both.
         - name: "is_charging"
           type: "boolean"
-          description: "Whether Vector is on charger and charging."
+          description: "Independent charging Boolean."
+        - name: "is_on_charger_platform"
+          type: "boolean"
+          description: "Independent charger-platform-presence Boolean; not interchangeable with is_charging."
   - method: "POST"
     path: "/v1/version_state"
     name: "VersionState"
@@ -264,7 +537,7 @@ http_endpoints:
   - method: "POST"
     path: "/v1/set_eye_color"
     name: "SetEyeColor"
-    description: "Set Vector eye color."
+    description: "Set Vector eye colour."
   - method: "POST"
     path: "/v1/go_to_pose"
     name: "GoToPose"
@@ -342,10 +615,6 @@ http_endpoints:
     name: "FlashCubeLights"
     description: "Flash cube lights."
   - method: "POST"
-    path: "/v1/set_cube_lights"
-    name: "SetCubeLights"
-    description: "Set cube light pattern."
-  - method: "POST"
     path: "/v1/forget_preferred_cube"
     name: "ForgetPreferredCube"
     description: "Forget preferred cube."
@@ -386,10 +655,6 @@ http_endpoints:
     name: "SayText"
     description: "Make Vector speak text."
   - method: "POST"
-    path: "/v1/set_master_volume"
-    name: "SetMasterVolume"
-    description: "Set speaker master volume."
-  - method: "POST"
     path: "/v1/enable_mirror_mode"
     name: "EnableMirrorMode"
     description: "Enable or disable mirror mode."
@@ -414,94 +679,132 @@ http_endpoints:
     name: "CaptureSingleImage"
     description: "Capture one camera image."
 
-grpc_rpcs:
-  - "ProtocolVersion"
-  - "SDKInitialization"
-  - "UserAuthentication"
-  - "DriveWheels"
-  - "MoveHead"
-  - "MoveLift"
-  - "StopAllMotors"
-  - "DriveStraight"
-  - "TurnInPlace"
-  - "SetHeadAngle"
-  - "SetLiftHeight"
-  - "PlayAnimation"
-  - "PlayAnimationTrigger"
-  - "ListAnimations"
-  - "ListAnimationTriggers"
-  - "DisplayFaceImageRGB"
-  - "SetEyeColor"
-  - "GoToPose"
-  - "DockWithCube"
-  - "DriveOffCharger"
-  - "DriveOnCharger"
-  - "FindFaces"
-  - "LookAroundInPlace"
-  - "EnableFaceDetection"
-  - "EnableMarkerDetection"
-  - "EnableMotionDetection"
-  - "CancelFaceEnrollment"
-  - "RequestEnrolledNames"
-  - "UpdateEnrolledFaceByID"
-  - "EraseEnrolledFaceByID"
-  - "EraseAllEnrolledFaces"
-  - "SetFaceToEnroll"
-  - "TurnTowardsFace"
-  - "GoToObject"
-  - "RollObject"
-  - "PopAWheelie"
-  - "PickupObject"
-  - "PlaceObjectOnGroundHere"
-  - "ConnectCube"
-  - "DisconnectCube"
-  - "CubesAvailable"
-  - "FlashCubeLights"
-  - "SetCubeLights"
-  - "ForgetPreferredCube"
-  - "SetPreferredCube"
-  - "DeleteCustomObjects"
-  - "CreateFixedCustomObject"
-  - "DefineCustomObject"
-  - "PhotosInfo"
-  - "Photo"
-  - "Thumbnail"
-  - "DeletePhoto"
-  - "SayText"
-  - "SetMasterVolume"
-  - "ExternalAudioStreamPlayback"
-  - "EventStream"
-  - "BehaviorControl"
-  - "CameraFeed"
-  - "AudioFeed"
-  - "NavMapFeed"
-  - "BatteryState"
-  - "VersionState"
-  - "EnableMirrorMode"
-  - "EnableImageStreaming"
-  - "IsImageStreamingEnabled"
-  - "CancelActionByIdTag"
-  - "RollBlock"
-  - "CaptureSingleImage"
-
-state_models:
-  - name: "BatteryState"
-    description: "Battery voltage, level, and charging state."
-  - name: "VersionState"
-    description: "Robot firmware, OS, engine, and serial identifiers."
-  - name: "RobotState"
-    description: "Position, pose, lift/head angles, motion, carrying, and status fields emitted on EventStream."
+features:
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["vendor_cloud", "custom"]
+      transport: ["cloud", "ble"]
+      image:
+        signing: "signed"
+        algorithm: "unknown"
+        source: "public_url"
+        format: "DDL OTA image (production-signed); the Escape-Pod-compatible 'ep' build for the wire-pod path."
+        notes: >
+          Production robots accept only DDL production-signed images: the
+          wire-pod path works by applying DDL's own 'ep' OTA, delivered through
+          the public Web Bluetooth page https://wpsetup.keriganc.com/ (see
+          helpful_urls), not a separately distributed image. The official OTA
+          hosts no longer resolve (tested 2026-07-31), so the robot can no
+          longer pull updates itself. Unlocked (OSKR/dev) robots take the
+          open WireOS firmware instead.
+      enter:
+        how: "button"
+        notes: >
+          Place the robot on the charger and hold the backpack button about
+          15 s: it boots Firmware Recovery Mode (factory firmware, user data
+          kept), from which the Web Bluetooth page flashes the image. Not the
+          double-click Clear User Data menu, which is a separate procedure.
+      dfu_mode:
+        notes: >
+          In recovery mode the screen shows anki.com/v. How the robot
+          advertises over BLE in recovery mode is not established.
+      recovery:
+        interrupted: "unknown"
+        notes: >
+          A factory recovery firmware is resident and boots from the
+          backpack-button hold, which is the route back after a bad update;
+          what an interrupted flash leaves behind is not documented.
+      verification: "reported"
+      notes: >
+        From DDL support articles 383/384 and the wire-pod installation wiki,
+        not hardware-verified. `vendor_cloud` is the original path (the robot
+        pulled OTAs from DDL's servers, now dead); `custom` is the
+        recovery-mode Web Bluetooth flash, whose wire protocol this spec does
+        not describe.
 
 entities:
   - platform: "sensor"
-    name: "Battery"
-    device_class: "battery"
-    unit: "%"
+    name: "Battery Level"
+    icon: "mdi:battery"
     state_topic: "/v1/battery_state"
     state_mapping:
       value: "battery_level"
+      options:
+        "0": "unknown"
+        "1": "low"
+        "2": "nominal"
+        "3": "full"
+        "BATTERY_LEVEL_UNKNOWN": "unknown"
+        "BATTERY_LEVEL_LOW": "low"
+        "BATTERY_LEVEL_NOMINAL": "nominal"
+        "BATTERY_LEVEL_FULL": "full"
+    notes: >
+      Enumerated charge state, NOT percent: 0=unknown, 1=low, 2=nominal,
+      3=full. Numeric protobuf values and BATTERY_LEVEL_* JSON names are both
+      accepted because the gateway can serialize either form.
+  - platform: "sensor"
+    name: "Battery Voltage"
+    device_class: "voltage"
+    unit: "V"
+    state_topic: "/v1/battery_state"
+    state_mapping:
+      value: "battery_volts"
+    notes: "Independent float voltage; do not derive it from the battery_level enum."
   - platform: "sensor"
     name: "Version"
     state_topic: "/v1/version_state"
     state_mapping:
       value: "os_version"
+
+cloud:
+  required: false
+  vendor_service: "DDL Vector AI Subscription (chipper voice processing, TMS token service, jdocs)"
+  failure_mode: >
+    Without a paid membership the robot loses cloud-processed voice commands
+    ("Hey Vector" intents) and ChatGPT connectivity; DDL also gates the
+    onboarding token exchange behind its account system. Local gRPC control
+    is unaffected once a GUID has been issued. As of 2026-07-31 the official
+    OTA/firmware hosts fail DNS entirely, while anki.bot continues to bill
+    subscriptions ($11.99/mo or $99.99/yr per robot, verified 2026-08-04).
+  notes: >
+    Every cloud-dependent function has a local replacement: wire-pod
+    substitutes for chipper (voice intents), TMS (token/GUID issuance) and
+    jdocs (settings storage), so `required` is false for an owner willing to
+    run it.
+  auth:
+    type: "other"
+    notes: >
+      Robot-to-cloud auth uses the client_token_guid issued at onboarding;
+      the subscription is an account-level entitlement checked server-side.
+      wire-pod issues the GUID locally and never contacts DDL.
+    verification: "reported"
+
+local_access:
+  status: "native"
+  summary: >
+    Vector speaks gRPC over TLS on the LAN as shipped; the only vendor-cloud
+    steps were voice-intent processing and the onboarding token exchange,
+    and wire-pod replaces both. For production robots the wire-pod path
+    requires one firmware detour: boot recovery mode, pair over Web
+    Bluetooth in Chrome, and accept DDL's production-signed
+    Escape-Pod-compatible "ep" OTA (free, no Escape Pod purchase), then
+    clear user data and authenticate against the local wire-pod instance.
+    Unlocked (OSKR/dev) robots can instead run the fully open WireOS.
+  covers:
+    - "full gRPC ExternalInterface control (69 RPCs) and REST gateway on the LAN"
+    - "voice commands via local wire-pod (Vosk STT by default; no audio leaves the LAN unless a remote STT/LLM plugin is configured)"
+    - "onboarding, re-provisioning and GUID issuance without any vendor account"
+    - "firmware freedom on unlocked robots via WireOS"
+  not_covered:
+    - "DDL's ChatGPT integration and any future cloud-only features — tied to the paid membership"
+    - "official OTA updates — the vendor OTA hosts no longer resolve; wire-pod/WireOS are the update path"
+  notes: >
+    Remaining friction on the production path, per the wire-pod wiki:
+    Chrome/Chromium-only Web Bluetooth (chrome://flags experimental
+    features on some builds; Linux may need the Bluetooth panel actively
+    discovering), unsigned installers (SmartScreen, unidentified macOS
+    developer, Android unknown-sources/Play Protect), and an authentication
+    step that the wiki itself warns may need several ~20-second-spaced
+    retries. The original companion app com.anki.victor is no longer
+    fetchable from APKPure, APKMirror or APKCombo (checked 2026-08-04), so
+    the Web Bluetooth pages are the de facto onboarding client.

@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cache
 from typing import Any, Self
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@cache
+def _warn_parameterized_binding(entity_name: str, role: str) -> None:
+    _LOGGER.warning(
+        "Skipping parameterized command binding %s on entity %s; "
+        "dict-form command/values bindings are not supported",
+        role,
+        entity_name,
+    )
 
 
 class ManufacturerStatus(StrEnum):
@@ -198,6 +212,10 @@ class FormatField:
     name: str
     field_type: ValueType
     mock_default: Any = None
+    scale: float | None = None
+    value_offset: float | None = None
+    endianness: str = "little"
+    mask: int | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
@@ -214,12 +232,22 @@ class FormatField:
                 f"format field {data.get('name')} length {length} is smaller than "
                 f"{field_type} width {fixed_size}"
             )
+        endianness = str(data.get("endianness", "little")).lower()
+        if endianness not in {"little", "big"}:
+            raise ValueError(f"unsupported endianness: {endianness}")
+        mask = data.get("mask")
         return cls(
             offset=offset,
             length=length,
             name=str(data["name"]),
             field_type=field_type,
             mock_default=data.get("mock_default"),
+            scale=float(data["scale"]) if data.get("scale") is not None else None,
+            value_offset=(
+                float(data["value_offset"]) if data.get("value_offset") is not None else None
+            ),
+            endianness=endianness,
+            mask=int(mask, 0) if isinstance(mask, str) else int(mask) if mask is not None else None,
         )
 
 
@@ -485,6 +513,7 @@ class EntityDef:
     state_mapping: dict[str, str] = field(default_factory=dict)
     state_characteristic: str | None = None
     state_topic: str | None = None
+    state_field: str | None = None
     device_class: str | None = None
     unit: str | None = None
     extensions: dict[str, Any] = field(default_factory=dict)
@@ -499,19 +528,27 @@ class EntityDef:
             "state_mapping",
             "state_characteristic",
             "state_topic",
+            "state_field",
             "device_class",
             "unit",
         }
+        commands = {}
+        for role, binding in (data.get("commands") or {}).items():
+            if isinstance(binding, dict):
+                _warn_parameterized_binding(str(data.get("name")), str(role))
+                continue
+            commands[str(role)] = str(binding)
         return cls(
             platform=str(data["platform"]),
             name=str(data["name"]),
             features=list(data.get("features") or []),
-            commands=dict(data.get("commands") or {}),
+            commands=commands,
             state_mapping=dict(data.get("state_mapping") or {}),
             state_characteristic=str(data["state_characteristic"]).lower()
             if data.get("state_characteristic")
             else None,
             state_topic=data.get("state_topic"),
+            state_field=data.get("state_field"),
             device_class=data.get("device_class"),
             unit=data.get("unit"),
             extensions={key: value for key, value in data.items() if key not in known},

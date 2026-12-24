@@ -6,25 +6,92 @@ device:
   name: "Chef iQ Sense"
   manufacturer: "Chefman / Chef iQ"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "sensor"
+  category_hierarchy: ["measurement", "temperature"]
   notes: >
-    Smart thermometer hub (CQ60) with wireless probes and ESP32-WROOM-E chipset.
+    Smart thermometer hub (CQ60) with wireless probes and ESP32-WROVER-E chipset.
+    DUAL-INTERFACE: it works LOCALLY over BLE (probe data + Wi-Fi provisioning)
+    AND has a network component for REMOTE work — once provisioned it joins the
+    LAN (Wi-Fi; the mains-powered base can also sit on wired Ethernet) and
+    connects OUTBOUND to Chef iQ's cloud (AWS IoT MQTT) for remote monitoring.
+    DISCOVERY: because that network side is an outbound cloud connection, the
+    hub advertises NO local service (no mDNS/SSDP/Bonjour observed), so a passive
+    LAN scan cannot find it — it is discovered over BLE (manufacturer ID 0x05CD,
+    name "CQ60"). If a network capture ever shows a local advertisement, add a
+    Wi-Fi discovery method then; the captures on hand are BLE (Bluetooth H4) only.
     Uses BLE for probe communication and Wi-Fi provisioning; Wi-Fi for cloud (AWS IoT MQTT).
-    React Native app with Hermes bytecode (v96); protocol logic decompiled via hermes-dec.
+    React Native app whose protocol logic lives in a Hermes bytecode bundle,
+    recovered by static analysis.
     Five BLE UUID families for different device generations and functions.
     BLE manufacturer ID: 0x05CD. Device name: exactly "CQ60".
-    Temperatures are IEEE 754 single-precision floats, natively in Fahrenheit.
+    Temperatures are IEEE 754 single-precision floats; the unit on the wire is
+    NOT determinable from the app code (its byte decoder is a plain LE float read
+    with no conversion) and is governed by the writable 9C6FFFC0 Temperature
+    Unit characteristic.
     Probe data uses TLV (Tag-Length-Value) binary encoding with typed attribute IDs.
     Three command channels: thermometer (048A), system (9C6F), FTP/OTA (F640).
     Cloud: api.chefiq.com (REST), graph.chefiq.com (GraphQL), iot.chefiq.com (MQTT).
+    The same endpoints also appear verbatim in the app's string resources,
+    which additionally name media.chefiq.com,
+    {service}-api.chefiq.com/v1, and the link.chefiq.com deep-link domain.
+    Firmware-update metadata comes from the REST API: GET /check-for-updates
+    with an x-api-key header (key embedded in the app; value not reproduced
+    here) and query params model_number, manifest_version, generation,
+    hw_version, esp_version, msp_version. The
+    binary itself is delivered to the hub as an ota_server_url pushed over
+    the MQTT 'ota' config key, then transferred device-side; the BLE F640
+    FTP service is the alternative app-driven transfer path.
     Auth: AWS Cognito. The identity-pool id us-east-1:f95270e2-a024-41dc-bf5e-2d5df159f259
     is a PUBLIC client-side identifier (region:uuid format), NOT a secret credential -- it
-    ships in every copy of the app and grants nothing without a valid user login. Retained
+    ships in every copy of the app (present both in the Hermes bundle and in
+    the app's string resources as the identity-pool setting) and grants nothing
+    without a valid user login. Retained
     here (and in docs/devices/chef-iq-sense.md) for interoperability; no vendor secret is
     published. No certificate pinning.
-    MQTT topics: ciq-v2/dt/thermometer/{cognito_id}~{device_id}/+.
+    MQTT topics: ciq-v2/dt/thermometer/{cognito_id}~{device_id}/+ (the app's
+    subscribe list also includes ciq-v2/cmd/app/.../res/+,
+    ciq-v2/evt/thermometer/.../ota-response and .../notification/+ plus the
+    $aws/events/presence topics).
     Wi-Fi provisioning over BLE via Family C (8A71) characteristics, versioned V1/V2/V3.
-    FCC ID: ESP32WROVERE.
+    ADVERTISEMENT PATH (connectionless, no GATT needed): probes broadcast
+    temperatures and battery unauthenticated in manufacturer data 0x05CD -- a
+    simpler local integration than the GATT protocol below. Packet type is the
+    low nibble of byte 0 (0x0 ASCII name, 0x1 temperature, 0x3 status with
+    MAC + battery on newer versions); the remaining nibbles carry a
+    major.minor.patch protocol version decoded as major = byte 1 high nibble,
+    minor = byte 1 low nibble, patch = byte 0 high nibble (5.0.0 seen on
+    current CQ60). Probe payloads are at most 18 bytes; the hub advertises
+    under the same manufacturer ID with a longer (>= 20 B) payload -- a clean
+    programmatic discriminator from probes. Temperature packet (type 0x1),
+    layouts are selected by exact major: legacy majors 2/3, V2 major 4 and
+    V3 major 5; unknown majors fail closed. V3 (verified by the upstream
+    parser author against a live CQ60 at 5.0.0) carries ambient [2:4],
+    food [4:6], tip1 [6:8], tip2 [8:10], tip3 [10:12], tip4 [12:14]
+    and an undecoded field [14:16]. All temperatures are signed int16
+    little-endian in tenths of a degree C. Raw values >= 32000 (0x7D00)
+    mean no reading; every decoded value outside -40..600 C is suppressed
+    rather than surfaced. Status packets (type 0x3) exist from major 4 and
+    carry probe MAC [2:8]; major 5 adds battery [8] and SoC temperature [9].
+    Older layouts (reconstructed, not hardware-verified): V2 major 4 carries
+    battery [2], SoC [3], ambient [4:6], food [6:8], tip1-3
+    [8:10]..[12:14] and an undecoded field [14:16]. Legacy carries MAC
+    [2:8], SoC [9], food [10:12], ambient [12:14] and an undecoded field
+    [14:16]; battery [8] is present only in major 3, and legacy has no
+    status packet. Battery scaling is CONTESTED between the cited
+    sources: ITSpecialist111 documents the battery byte as 0-255 mapping to
+    0-100 %, while chefiq_ble (the hardware-verified implementation) emits
+    the raw byte directly as the percent with no scaling -- treat the exact
+    scaling as unconfirmed until checked against a probe at a known charge.
+    Sources: Invader444/chefiq-ble (PyPI), ble_monitor >= 12.8.0 (added
+    CQ60 passive decoding), ITSpecialist111 ChefIQ integration,
+    formula97/homeassistant-chefiq.
+    FCC IDs: hub 2AC7Z-ESP32WROVERE (modular approval, ESP32-WROVER-E);
+    probes 2A2YP-CQ60QPROBE (earlier v1 grant 2A2YP-CQ60PROBE; ISED
+    IC 27740-CQ60QPROBE; a 2024-12-18 FCC C2PC adds probe models
+    CQ60-PRC-01/02/03/04).
   identification:
     local_name_prefix: "CQ60"
     service_uuids:
@@ -64,20 +131,48 @@ device:
       loud, because the vendor app treats the account as mandatory.
     methods:
       - type: "ble_direct"
+        name: "Passive probe advertisements — no hub, account or bond"
+        role: "primary"
         verified: false
         description: >
-          For local use, no provisioning is required: scan for the local name
-          CQ60, connect, and use the thermometer (048A) and system (9C6F)
-          services directly.
+          For local temperature readings, remove the probe from its dock to
+          wake it and listen for manufacturer 0x05CD advertisements. No GATT
+          connection, hub, cloud account, bonding or registration is used.
+          This is the Home Assistant integration's read-only path, not the
+          vendor app's hub/probe topology.
         ble:
-          advertised_name: "CQ60"
+          advertised_name: "CQ60 (shared by hub and probe; use payload format to distinguish)"
           pairing_required: false
         steps:
-          - action: "Scan for a device advertising the local name CQ60 with manufacturer ID 0x05CD and connect."
+          - action: "Remove the probe from its charging nest to wake it and listen passively for manufacturer 0x05CD packets."
             actor: "client"
-            request:
-              protocol: "ble_gatt"
+            expect: "Probe payloads of at most 18 bytes; longer CQ60 hub payloads are excluded. Existing vendor registration does not prevent this path."
+      - type: "ble_direct"
+        name: "Existing hub GATT — double-tap, bond and check registration"
+        role: "alternative"
+        verified: false
+        description: >
+          The vendor app's hub connection path: turn on the hub, double-tap
+          its power button, complete Android bonding and check appliance
+          ownership/accepted sharing with the online registration service.
+          An existing owner or accepted shared user continues without reset.
+          The code supplies no fixed PIN and does not establish a separate
+          application-layer encryption scheme.
+        ble:
+          advertised_name: "CQ60"
+          pairing_required: true
+        steps:
+          - action: "Turn on the hub and double-tap its power button; the blue light blinks during pairing."
+            actor: "user"
+            expect: "The light becomes solid blue after connection."
+          - action: "Select the existing appliance in the app and complete Android bonding if no usable bond already exists."
+            actor: "client"
+          - action: "Check registration with the owner or accepted shared account and disconnect other phones/tablets."
+            actor: "client"
+            expect: "Owner or accepted shared user continues. Another manager's appliance offers Request Access or an ownership-recovery reset; do not reset by default."
       - type: "ble_provisioning"
+        name: "Wi-Fi credentials over the provisioning service"
+        role: "alternative"
         verified: false
         description: >
           WiFi credentials are written over the Family C service. The
@@ -106,29 +201,69 @@ device:
             request:
               protocol: "ble_gatt"
               action: "Write 8a71ffa3 (Set Wi-Fi Network)"
-            notes: "Payload encoding is version-dependent and has not been replayed against hardware here."
+            notes: "Payload is a UTF-8 JSON object ({\"connect\": {...}} to join, {\"forget\": \"<ssid>\"} to forget) — see the Set Wi-Fi Network characteristic notes."
           - action: "Subscribe to the network info characteristic for the join result."
             actor: "client"
             request:
               protocol: "ble_gatt"
               action: "Notify 8a71ffa0 (Network Info)"
             timeout_seconds: 60
+      - type: "device_ui"
+        name: "Register a probe in the hub's charging nest"
+        role: "alternative"
+        verified: false
+        description: >
+          Probe registration is not phone-to-probe Bluetooth pairing. Dock
+          the probe and use the new-probe prompt or More → Manage Probes;
+          the hub reports registration through command 16 and probe attribute
+          24. Do not reset the hub merely to add or replace a probe.
+        steps:
+          - action: "Keep the hub powered and put the probe to register in its charging nest."
+            actor: "user"
+          - action: "Use the new-probe prompt, or More → Manage Probes, and complete registration with the current owner account."
+            actor: "user"
+            expect: "The probe appears in the registered list (048AF011) with attribute 24 set and a dock number in attribute 25."
+          - action: "If registration fails, remove and reinsert the probe and check the charging contacts before retrying."
+            actor: "user"
+            notes: >
+              Gen 2 supports up to three probes and Gen 3 up to four. If the
+              probe is already registered, keep using it or deregister it
+              from the old topology first. Cross-account transfer without
+              the old owner is not proven; a hub reset is not a universal
+              release of a probe from a different hub/account.
     factory_reset:
       confidence: "low"
-      effect: "Removing the stored credential over BLE unprovisions WiFi without touching probe pairings or the account."
+      effect: >
+        BLE credential removal only unprovisions WiFi. A full hub reset for
+        ownership recovery removes saved favorites and hub/probe names; the
+        hub and probes must be registered again.
       procedures:
-        - name: "Remove credential over BLE"
+        - name: "Remove WiFi credential over BLE"
+          basis: "Existing protocol unprovision path; not a full factory reset."
           steps:
             - action: "Write to the remove-credential characteristic 8a71ffa5."
               actor: "client"
-              notes: "Protocol-level unprovision; the hardware button sequence for a full reset is not documented here."
+              notes: "Does not clear appliance ownership or probe registration."
+        - name: "Physical hub reset for ownership recovery"
+          verified: false
+          basis: "Vendor FAQ and 2026-11-07 app/manual review; not run by this project."
+          hold_seconds: 3
+          indicator: "The hub beeps and connection lights blink, then it beeps/reboots."
+          steps:
+            - action: "Insert a pin in the reset hole next to the hub's power button and hold for 3 seconds."
+              actor: "user"
+            - action: "Wait for the blinking and reboot to finish, then register the hub and probes again."
+              actor: "user"
+              notes: "Use only when owner/sharing access cannot be recovered, not for a new phone or a new probe."
     rejoin:
       in_place_supported: true
       requires_factory_reset: false
       notes: >
-        BLE stays available whatever the WiFi state, so a new network is just
-        another write to 8a71ffa3 — optionally preceded by a remove-credential
-        write to 8a71ffa5. No physical reset needed.
+        A new phone with the owner or accepted shared account can select the
+        existing appliance without reset; disconnect other phones/tablets
+        first. Forget a stale phone bond only in the phone's Bluetooth
+        settings, not in the appliance's ownership records. A router change
+        is another 8a71ffa3 write, optionally preceded by 8a71ffa5.
     credentials:
       wifi_passphrase_protection: "plaintext"
       stored_on_device:
@@ -139,6 +274,26 @@ device:
         BLE writes here are not encrypted or bonded, so the passphrase is
         exposed to anything sniffing the connection event during provisioning.
         Provision in a quiet RF environment or skip WiFi entirely for local use.
+  pairing:
+    required: "unknown"
+    confidence: "low"
+    security_mode: "unknown"
+    bonding: "unknown"
+    enter_pairing_mode:
+      required: true
+      procedures:
+        - name: "Double-tap the Smart Hub power button"
+          verified: false
+          basis: "CHEF iQ 5.5.2 hub onboarding flow; no hardware run."
+          indicator: "Blue light blinks during pairing and becomes solid after connection."
+          steps:
+            - action: "Turn on the hub and double-tap its power button, then select the existing appliance and complete Android bonding."
+              actor: "user"
+      notes: >
+        Passive probe advertisements need no pairing at all. Vendor hub GATT
+        onboarding uses an Android bond and an online ownership/accepted-share
+        check; the code does not prove a fixed PIN or security exchange.
+        Probe registration in the charging nest is a separate operation.
 services:
   - uuid: "048a00ff-cd06-4d57-a048-ccd5cb9f8f43"
     name: "Thermometer/Probe Service (Family A)"
@@ -146,34 +301,123 @@ services:
       - uuid: "048af000-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Probe Data"
         properties: ["notify"]
+        notes: >
+          Notifications carry TLV (Tag-Length-Value) records with typed
+          attribute IDs; temperatures are IEEE 754 float32 (SingleFloat).
+          The app applies NO unit conversion in the decode path
+          (its byte decoder is a plain LE float read), so the unit on the wire
+          is NOT determinable from the code; it is governed by the writable
+          9C6FFFC0 Temperature Unit characteristic. TLV frame layout, read directly
+          from the app's own BLE parser in its Hermes bundle: a
+          sequence of attribute entries, each
+          [attr_id uint16 LE][type uint8][length uint8][value length bytes].
+          The per-entry type byte (the app's data-type enum: 0 bool, 1-6 signed/unsigned
+          8/16/32-bit LE ints, 7 SignedInt64, 8 UnsignedInt64, 9 float32 LE
+          rounded to 2 decimals, 10 DoubleFloat, 11 utf8 string,
+          12 hex byte array, 13 MAC address, 14 JSON)
+          drives decoding. One notification can carry several per-probe
+          records: a new record starts when an attribute ID repeats, and
+          attribute 16 (probe_address, MAC) is the record delimiter.
+          Attribute IDs (the app's attribute enum, confirmed in the same bundle):
+          0 Timestamp (u32), 16 ProbeAddress (MAC), 17 Type (i8),
+          19 HwVersion (str), 20 FwVersion (str), 21 SerialNumber (str),
+          22 ServiceConfig (u8), 23 Name (str), 24 Registered (bool),
+          25 DockNumber (u8 -- which hub dock slot the probe sits in),
+          26 Size, 27 Color, 28 Number, 29 IsIncompatible (bool),
+          32 IsActive (bool -- probe docked/charging state), 33 Rssi (i8),
+          34 BatteryLevel (uint8), 35 IcTemp (f32),
+          36 InternalTemp (f32), 37 AmbientTemp (f32), 38 IsOverheat (bool),
+          39 IsSensorFail (bool), 40-43 Tip1-Tip4 temps (f32),
+          44 Ext1Temp (f32). The same enum defines session attributes
+          48-90 and notification attributes 91-123 -- see 048af001 Session
+          Data. Because records are tagged, fields have NO
+          fixed byte offsets, so no declarative format block is possible —
+          parse the TLV envelope instead. Confidence: confirmed against the
+          app's parser code, not yet against hardware. Neither downloaded
+          RE implementation (Invader444/chefiq-ble, ble_monitor) decodes
+          this GATT characteristic; both document only the connectionless
+          advertisement path (manufacturer data 0x05CD, signed int16 LE in
+          0.1 °C, no-reading raw >= 32000, per-major slots), which does NOT
+          mirror this notify's encoding (int16 0.1 °C vs float32).
+          Consumers who just need probe temperatures can also use the
+          documented advertisement path in the device notes above.
 
       - uuid: "048af001-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Session Data"
         properties: ["notify"]
+        notes: >
+          TLV-encoded like 048af000 Probe Data (same frame layout and
+          per-entry data-type byte); records are split on attribute 48
+          (SessionId) as the delimiter. Session attribute IDs from the app's
+          attribute enum: 48 SessionId (str),
+          49 CookingCategory (u8), 50 CookingMethod (u8), 51 PresetId (str),
+          56 CookingTime (u32), 57 EstimatedCookingTime (u32),
+          59 TargetTemp (f32), 60 RecipeId (str), 61 GuidedId (str),
+          62 AutoCancel (bool), 80 RemainingTime (u32),
+          81 TotalElapsedTime (u32), 82 ProgressPercent (f32),
+          83 FlipStatus (bool), 84 OperatingState (u8),
+          85 OperatingWarning (u8), 86 OperatingError (u8),
+          88 RemainingCookingTime (u32), 89 SessionInternalTemp (f32),
+          90 SessionAmbientTemp (f32). The same enum also defines session
+          metadata attributes the earlier listing skipped: 52 SessionName
+          (str), 53 SessionIcon (str), 54 SessionImage (str),
+          55 SessionDescription (str),
+          58 SessionIdleTimeout, 63 NotificationKey, 87
+          CookingStateNotificationId, 91 IsReminder, 92
+          CookingStateIsRunning. The enum further defines
+          notification attributes 93-123 (93 NotificationConditionStatus,
+          94 NotificationConditionMetCount, 112 NotificationId,
+          113 NotificationCategory, 114 NotificationDescription,
+          115 NotificationStepIndex, 116 NotificationReminder,
+          117 NotificationTriggerStart, 118 NotificationTimer,
+          119 NotificationAudioClips, 120 NotificationCondition,
+          121 NotificationEstimatedTime, 122 NotificationTriggerCancel,
+          123 IgnoreOnStart) -- these ride in TLV records returned by the
+          cooking-state/session notification commands, distinct from the
+          plain-JSON payloads of 048af020/21/22. Confidence: confirmed
+          against the app's parser code, not yet against hardware.
 
       - uuid: "048af010-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Docked List"
         properties: ["read", "notify"]
+        notes: >
+          Registry data type is ProbeData — carries the same TLV
+          per-probe records as 048af000. Evidence: the app's characteristic registry.
 
       - uuid: "048af011-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Registered List"
         properties: ["read"]
+        notes: >
+          Registry data type is ProbeData — same TLV per-probe records
+          as 048af000. Evidence: the app's characteristic registry.
 
       - uuid: "048af014-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Session Probe List"
         properties: ["read", "notify"]
+        notes: >
+          Registry data type is SessionData — TLV session records like
+          048af001. Evidence: the app's characteristic registry.
 
       - uuid: "048af020-cd06-4d57-a048-ccd5cb9f8f43"
         name: "System Notification"
         properties: ["notify"]
+        notes: >
+          Payload is a plain UTF-8 JSON object (JSON.parse of the raw
+          bytes) — NOT TLV. Evidence: the vendor app.
 
       - uuid: "048af021-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Session Notification"
         properties: ["notify"]
+        notes: >
+          Payload is a plain UTF-8 JSON object (JSON.parse of the raw
+          bytes) — NOT TLV. Evidence: the vendor app.
 
       - uuid: "048af022-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Cooking State Notification"
         properties: ["notify"]
+        notes: >
+          Payload is a plain UTF-8 JSON object (JSON.parse of the raw
+          bytes) — NOT TLV. Evidence: the vendor app.
 
       - uuid: "048afff0-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Thermometer Command Request"
@@ -249,6 +493,20 @@ services:
       - uuid: "048afff1-cd06-4d57-a048-ccd5cb9f8f43"
         name: "Thermometer Command Response"
         properties: ["notify"]
+        notes: >
+          Responses carry an 8-byte header: commandId u8 @0, requestId
+          u32 LE @1, responseCode int8 @5, size u16 LE @6, followed by
+          `size` payload bytes. Attribute-bearing commands (e.g.
+          get_probe_attributes, start_session) return payloads in the same
+          TLV encoding as 048af000 Probe Data. responseCode values
+          (the app's command-response code table in its shared constants module,
+          consumed by the command error-mapping path): 0 OK, -1 FAIL,
+          -2 ERR_INVALID_COMMAND, -3 ERR_HEAP_ALLOC, -4 ERR_MOUNT_POINT,
+          -5 ERR_PARTITION, -6 ERR_DIGEST, -7 ERR_SIZE, -8 ERR_WRITE; the
+          enum sits beside the FTP command constants and appears shared
+          across the command services. Evidence: the app's header-processing
+          path and its command-response code table. Confidence:
+          app-derived, not hardware-verified.
 
   - uuid: "9c6f00fc-0420-41c1-bd98-7a015c45dc5a"
     name: "System/Config Service (Family B)"
@@ -270,10 +528,30 @@ services:
       - uuid: "9c6ff051-0420-41c1-bd98-7a015c45dc5a"
         name: "Battery Status"
         properties: ["read", "notify"]
+        notes: >
+          Charge state enum: 0 = discharging, 1 = charging (the app's
+          battery-status enum; an absent value defaults to discharging).
+          Evidence: the app's Hermes bundle.
+        format:
+          - offset: 0
+            length: 1
+            name: "battery_status"
+            type: "uint8"
 
       - uuid: "9c6ff052-0420-41c1-bd98-7a015c45dc5a"
         name: "Battery Level"
-        properties: ["read"]
+        properties: ["read", "notify"]
+        notes: >
+          Signed int16 little-endian, no scaling; the app consumes the raw
+          value directly as the battery level (0-100 % by usage — no
+          explicit range check in code). The app's characteristic registry
+          declares read+notify and subscribes to it (the earlier read-only
+          listing was wrong). Evidence: the app's Hermes bundle.
+        format:
+          - offset: 0
+            length: 2
+            name: "battery_level"
+            type: "int16"
 
       - uuid: "9c6ff054-0420-41c1-bd98-7a015c45dc5a"
         name: "Mute"
@@ -287,6 +565,14 @@ services:
       - uuid: "9c6ff055-0420-41c1-bd98-7a015c45dc5a"
         name: "Volume"
         properties: ["read", "write", "notify"]
+        format:
+          # Signed int16 LE (app registry type SignedInt16, parsed with
+          # readInt16LE; stored under audio.volume). Evidence: the app's
+          # Hermes bundle.
+          - offset: 0
+            length: 2
+            name: "volume"
+            type: "int16"
 
       - uuid: "9c6fff81-0420-41c1-bd98-7a015c45dc5a"
         name: "Device Name"
@@ -327,6 +613,8 @@ services:
       - uuid: "9c6fffb0-0420-41c1-bd98-7a015c45dc5a"
         name: "Signature"
         properties: ["read"]
+        notes: >
+          Registry data type String (UTF-8). Evidence: the app's characteristic registry.
 
       - uuid: "9c6fffc0-0420-41c1-bd98-7a015c45dc5a"
         name: "Temperature Unit"
@@ -343,14 +631,37 @@ services:
             length: 1
             name: "temp_unit"
             type: "uint8"
+            # Decodes the active temperature unit for the connected Probe Data
+            # (048AF000) float32 temps, which carry no unit on the wire. Raw
+            # value matches the set_fahrenheit (0) / set_celsius (1) commands
+            # above. This is the unit_reference target named by the temperature
+            # entities.
+            unit_values:
+              0: "F"
+              1: "C"
 
       - uuid: "9c6fffc1-0420-41c1-bd98-7a015c45dc5a"
         name: "Data Update Interval"
         properties: ["read", "write", "notify"]
+        notes: >
+          Registry key dt_update_interval, data type UnsignedInt32
+          (uint32 LE) — the probe-data telemetry cadence. Evidence:
+          the app's characteristic registry.
+        format:
+          - offset: 0
+            length: 4
+            name: "dt_update_interval"
+            type: "uint32"
 
       - uuid: "9c6ffff0-0420-41c1-bd98-7a015c45dc5a"
         name: "System Command Request"
         properties: ["write"]
+        notes: >
+          Command IDs confirmed against the app's system-command enum.
+          Quirk: the enum spells command 1 "FactoryVersion", but the CQ60
+          registry maps that same enum member to the key 'factory-reset'
+          — command 1 is the factory-reset
+          command; the enum name is a vendor typo.
         commands:
           get_version:
             description: "Get firmware version"
@@ -386,6 +697,12 @@ services:
 
   - uuid: "8a7100fe-babe-b7ae-074f-86d0c0b50089"
     name: "Wi-Fi Provisioning Service (Family C)"
+    notes: >
+      Every characteristic in this service is registered with data type
+      String (UTF-8) in the CQ60 profile of the app's characteristic
+      registry. Payloads are
+      JSON: the app serializes writes with JSON.stringify. Scanned-network entries carry
+      {ssid, auth, rssi} fields.
     characteristics:
       - uuid: "8a71ffa0-babe-b7ae-074f-86d0c0b50089"
         name: "Network Info"
@@ -402,6 +719,14 @@ services:
       - uuid: "8a71ffa3-babe-b7ae-074f-86d0c0b50089"
         name: "Set Wi-Fi Network"
         properties: ["write"]
+        notes: >
+          Payload is a UTF-8 JSON object. To join a network the app
+          writes {"connect": <network>} where <network> is the selected
+          scan entry (fields ssid/auth/rssi, extended with the entered
+          passphrase); to forget one it writes {"forget": "<ssid>"}.
+          Evidence: the app's connectToWifi and forgetNetwork sagas; the
+          exact passphrase field name inside the connect object is not
+          pinned down there.
 
       - uuid: "8a71ffa4-babe-b7ae-074f-86d0c0b50089"
         name: "Wi-Fi Mode"
@@ -452,32 +777,187 @@ services:
           file_write_start:
             description: "Begin writing a file to device (OTA)"
             value: [4]
+            advanced: true
+            advanced_reason: "Opens the firmware-image write path (the app's alternative OTA transfer). What the device does with a partial or wrong file is not established, so treat a write here as able to leave the hub unusable."
           file_write_transfer:
             description: "Continue writing file data"
             value: [5]
+            advanced: true
+            advanced_reason: "Carries firmware-image data on the OTA write path; only meaningful inside a file_write_start/file_write_end session."
           file_write_end:
             description: "Complete file write"
             value: [6]
+            advanced: true
+            advanced_reason: "Closes a file write on the OTA path; what the device does with a completed firmware file (and when it reboots) is not established."
 
       - uuid: "f640fff1-6f49-4b5b-9bf8-76b3775d4d01"
         name: "FTP Command Response"
         properties: ["notify"]
 
+features:
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["vendor_cloud", "vendor_ble"]
+      transport: ["cloud", "ble"]
+      image:
+        signing: "unknown"
+        source: "vendor_cloud"
+        notes: >
+          Update metadata from the vendor REST API (GET /check-for-updates
+          with an app-embedded x-api-key; query model_number,
+          manifest_version, generation, hw_version, esp_version,
+          msp_version). The esp/msp split suggests separate ESP32 and MSP
+          images, but the image format is not recovered.
+      enter:
+        how: "in_place"
+        command: "file_write_start"
+        notes: >
+          Two paths. Cloud: the vendor pushes an ota_server_url over the
+          MQTT 'ota' config key and the hub fetches and applies the image
+          itself (the app also subscribes to an .../ota-response topic). BLE: the app
+          writes the file over the F640 FTP service with file_write_start
+          (4), file_write_transfer (5) and file_write_end (6) on FTP Command
+          Request, answers on FTP Command Response. Neither path is preceded
+          by a known reboot into a bootloader.
+      dfu_mode:
+        notes: >
+          The System service reports it in place: Has New Update
+          (9c6fff82) and OTA Progress (9c6fff84, percent). Nothing about the
+          advertisement in update mode is established.
+      services: ["f64000fd-6f49-4b5b-9bf8-76b3775d4d01"]
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        App-derived (static analysis of the Hermes bundle); no update was
+        driven. The FTP chunk layout inside file_write_transfer and the
+        response codes are not recovered. The F640 service is also
+        advertised and used in identification, so it is product identity as
+        well as the update path.
+
+protocol_details:
+  probe_advertisements:
+    verification: "reported"
+    version: "major = byte 1 high nibble, minor = byte 1 low nibble, patch = byte 0 high nibble; packet type = byte 0 low nibble. Unknown majors fail closed."
+    temperature_encoding: "signed int16 little-endian, raw / 10 C; raw >= 32000 means no reading; suppress every decoded value outside -40..600 C"
+    sentinel_min_raw: 32000
+    minimum_c: -40
+    maximum_c: 600
+    temperature_layouts:
+      2: {ambient: 12, food: 10, tips: [], soc: 9, mac: [2, 8], battery: null, status_packet: false}
+      3: {ambient: 12, food: 10, tips: [], soc: 9, mac: [2, 8], battery: 8, status_packet: false}
+      4: {ambient: 4, food: 6, tips: [8, 10, 12], battery: 2, soc: 3, status_packet: true, status_fields: false}
+      5: {ambient: 2, food: 4, tips: [6, 8, 10, 12], battery: null, soc: null, status_packet: true, status_fields: true}
+    status:
+      minimum_major: 4
+      sensor_fields_minimum_major: 5
+      mac: [2, 8]
+      battery: 8
+      soc: 9
+      major_4_minimum_bytes: 8
+      major_5_minimum_bytes: 10
+    synthetic_major_5_vector:
+      header_hex: "01 50"
+      fields_in_order: [ambient, food, tip1, tip2, tip3, tip4, undecoded]
+      raw_values: [250, 650, 100, 110, 120, 130, 250]
+      expected_c: [25.0, 65.0, 10.0, 11.0, 12.0, 13.0, 25.0]
+    battery_scaling: "Contested between the cited sources; do not select a universal raw-byte versus 0..255-to-0..100 mapping without a known-charge capture."
+
 entities:
   - platform: "sensor"
     name: "Internal Temperature"
     device_class: "temperature"
-    unit: "F"
     state_characteristic: "048af000-cd06-4d57-a048-ccd5cb9f8f43"
+    notes: >
+      Consumes TLV attribute 36 (InternalTemp, float32) from the Probe
+      Data notify — attribute ID and type confirmed in the vendor app;
+      see that characteristic's notes for the TLV frame layout
+      (no fixed offsets — parse the envelope). Unit source is a device
+      setting, not fixed: the wire float32 carries no unit (the app applies
+      no conversion in the decode path), so read the active unit from the
+      9C6FFFC0 Temperature Unit characteristic's temp_unit field
+      (unit_reference 9c6fffc0-…-dc5a.temp_unit; unit_values 0 = °F, 1 = °C)
+      before rendering. No out-of-box default unit is claimed here because
+      none is evidenced — the app writes the setting from the phone locale
+      on setup. Consumers that want an unambiguous reading can instead use
+      the connectionless advertisement path (int16 LE, 0.1 °C), which is
+      always in °C.
 
   - platform: "sensor"
     name: "Ambient Temperature"
     device_class: "temperature"
-    unit: "F"
     state_characteristic: "048af000-cd06-4d57-a048-ccd5cb9f8f43"
+    notes: >
+      Consumes TLV attribute 37 (AmbientTemp, float32) from the Probe
+      Data notify — same decode path and caveats as Internal Temperature.
+      Unit source is a device setting: read the active unit from the
+      9C6FFFC0 temp_unit field (unit_reference 9c6fffc0-…-dc5a.temp_unit;
+      unit_values 0 = °F, 1 = °C) before rendering; no out-of-box default
+      is claimed (none evidenced). The connectionless advertisement path
+      (int16 LE, 0.1 °C) remains the unambiguous °C alternative.
 
   - platform: "sensor"
     name: "Battery"
     device_class: "battery"
     unit: "%"
     state_characteristic: "9c6ff052-0420-41c1-bd98-7a015c45dc5a"
+
+helpful_urls:
+  - title: "Official CHEF iQ Sense FAQ"
+    url: "https://chefiq.com/pages/new-iq-sense-faq"
+    kind: "vendor_support"
+    description: "Probe limits, dock registration and the ownership-recovery reset; distinguishes pairing from registration."
+  - title: "Home Assistant: CHEF iQ"
+    url: "https://www.home-assistant.io/integrations/chef_iq/"
+    kind: "implementation"
+    description: "Passive read-only CQ60 probe integration: no hub, account, bond or GATT connection."
+  - title: "Invader444/chefiq-ble (PyPI: chefiq_ble)"
+    url: "https://github.com/Invader444/chefiq-ble"
+    description: >
+      Working open implementation of the connectionless advertisement path;
+      its parser documents the V3 temperature/status byte layouts and was
+      verified against a live CQ60 (protocol 5.0.0).
+  - title: "custom-components/ble_monitor"
+    url: "https://github.com/custom-components/ble_monitor"
+    description: >
+      Passive BLE monitor that added Chef iQ CQ60 advertisement decoding in
+      12.8.0 (Jan 2024); independent second source for the manufacturer-data
+      format.
+  - title: "formula97/homeassistant-chefiq"
+    url: "https://github.com/formula97/homeassistant-chefiq"
+    description: >
+      Fourth independent open-source consumer of the Chef iQ advertisement
+      protocol; evidence of an active RE community around the CQ60.
+  - title: "ITSpecialist111 ChefIQ Probe Home Assistant Integration"
+    url: "https://github.com/ITSpecialist111/ChefIQ_Probe_HomeAssistant_Integration"
+    description: >
+      Native local-push HA integration for the probes; third advertisement
+      source, though its 0-255 battery scaling disagrees with chefiq_ble.
+  - title: "FCC ID 2A2YP-CQ60QPROBE filings (fcc.report)"
+    url: "https://fcc.report/FCC-ID/2A2YP-CQ60QPROBE"
+    description: >
+      Probe grant (CHEF PROBE-V2, granted 2023-07-28) with user manual,
+      internal photos and BLE test report; includes the 2024-12-18 C2PC
+      adding probe models CQ60-PRC-01/02/03/04 (ISED IC 27740-CQ60QPROBE).
+  - title: "CHEF iQ Sense probe and hub user manual"
+    url: "https://www.manualslib.com/manual/3659271/Chef-Iq-Iq-Sense-Chef-Probe-V3.html"
+    kind: "manual"
+    description: >
+      Vendor manual covering the probe and the CQ60 hub this spec documents.
+  - title: "CHEF iQ Smart Hub user manual"
+    url: "https://www.manualslib.com/manual/2643694/Chef-Iq-Smart-Hub.html"
+    kind: "manual"
+    description: >
+      Manual for the hub form factor.
+
+remaining_unknowns:
+  - >
+    The Internal Temperature and Ambient Temperature entities have no format
+    block and cannot have one: the Probe Data notify is a sequence of tagged
+    records ([attr_id u16 LE][type u8][length u8][value]) whose order and
+    count vary per notification, with a MAC-address attribute as the record
+    delimiter, so no attribute sits at a fixed byte offset. Decoding needs a
+    tag-walking parser keyed on attribute 36 / 37 (float32) and the format
+    vocabulary has neither a tag selector nor a float type. Consumers that
+    only need temperatures have the connectionless advertisement path
+    instead (int16 LE, 0.1 C per probe), which does have fixed offsets.

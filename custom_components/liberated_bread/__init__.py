@@ -30,16 +30,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         DOMAIN,
         PLATFORMS,
     )
-    from .spec.loader import load_specs
+    from .spec.loader import load_specs, resolve_spec
     from .spec.models import Protocol
     from .wifi.manager import LiberatedBreadWifiManager
 
     specs = await hass.async_add_executor_job(load_specs)
     spec_name = entry.data.get(CONF_SPEC_NAME)
-    spec = specs.get(spec_name)
+    spec = resolve_spec(specs, spec_name)
     if spec is None:
         _LOGGER.error("Unknown spec %s for config entry %s", spec_name, entry.entry_id)
         return False
+    spec_name = spec.device.name
 
     if spec.device.protocol == Protocol.WIFI:
         wifi_devices = entry.data.get(CONF_WIFI_DEVICES) or []
