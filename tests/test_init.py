@@ -98,10 +98,10 @@ async def test_async_migrate_entry_v1_to_v2(hass) -> None:
     # Register the entry so async_update_entry can find it.
     hass.config_entries._entries[entry.entry_id] = entry
     assert await async_migrate_entry(hass, entry) is True
-    # After migration: version bumped to 2, device_id prefixed, unique_id set.
     assert entry.version == 2
-    assert entry.unique_id is not None
-    assert entry.data[CONF_WIFI_DEVICES][0]["device_id"] != "old"
+    assert entry.unique_id == f"{DOMAIN}_Device_aabbccddeeff"
+    # Entity unique_ids embed device_id, so it must survive the migration.
+    assert entry.data[CONF_WIFI_DEVICES][0]["device_id"] == "old"
 
 
 @pytest.mark.asyncio
@@ -137,6 +137,55 @@ async def test_async_setup_entry_wifi(hass, monkeypatch) -> None:
     assert entry_data[DATA_MANAGER] is mock_mgr
     assert isinstance(entry_data[DATA_SPECS], dict)
     hass.config_entries.async_forward_entry_setups.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_async_setup_entry_wifi_matches_manager_signature(hass, monkeypatch) -> None:
+    """Setup must call the WiFi manager with kwargs its __init__ accepts.
+
+    Regression guard: async_setup_entry passed identity=/variant_key=/entry=
+    to a manager whose __init__ accepted none of them, so every WiFi config
+    entry raised TypeError at setup.  test_async_setup_entry_wifi above mocks
+    the manager with ``lambda *a, **kw``, which swallows any signature
+    mismatch — so bind the call against the real signature here instead.
+    """
+    import inspect
+
+    from custom_components.liberated_bread import async_setup_entry
+    from custom_components.liberated_bread.wifi.manager import LiberatedBreadWifiManager
+
+    real_signature = inspect.signature(LiberatedBreadWifiManager)
+    captured: dict = {}
+
+    def _signature_checked(*args, **kwargs):
+        # Raises TypeError if setup passes anything __init__ cannot accept.
+        real_signature.bind(*args, **kwargs)
+        captured.update(kwargs)
+        manager = MagicMock()
+        manager.async_start = AsyncMock()
+        return manager
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_SPEC_NAME: "WiFiDevice",
+            CONF_WIFI_DEVICES: [{"host": "1.2.3.4", "port": 80, "device_id": "wifi-1"}],
+        },
+        entry_id="wifi-sig-entry",
+    )
+    monkeypatch.setattr(
+        "custom_components.liberated_bread.spec.loader.load_specs",
+        lambda: {"WiFiDevice": _spec(Protocol.WIFI)},
+    )
+    monkeypatch.setattr(
+        "custom_components.liberated_bread.wifi.manager.LiberatedBreadWifiManager",
+        _signature_checked,
+    )
+    hass.config_entries.async_forward_entry_setups = AsyncMock(return_value=None)
+
+    assert await async_setup_entry(hass, entry) is True
+    # The kwargs that were missing from __init__ and broke WiFi setup.
+    assert set(captured) >= {"identity", "variant_key", "entry"}
 
 
 def test_match_device_by_identity() -> None:

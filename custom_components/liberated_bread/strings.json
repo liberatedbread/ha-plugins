@@ -38,6 +38,7 @@
     },
     "error": {
       "no_devices_found": "No matching devices were found.",
+      "cannot_connect": "No matching device answered at that address.",
       "missing_key": "An encryption key is required for this device type.",
       "cloud_auth_required": "Cloud authentication is required for this device type."
     },
