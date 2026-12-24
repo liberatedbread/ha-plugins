@@ -108,7 +108,9 @@
         {
           "platform": "light",
           "name": "Dimmer",
-          "features": ["brightness"],
+          "features": [
+            "brightness"
+          ],
           "commands": {
             "turn_on": "SetBinaryState",
             "turn_off": "SetBinaryState",
@@ -125,7 +127,9 @@
         {
           "platform": "light",
           "name": "Dimmer",
-          "features": ["brightness"],
+          "features": [
+            "brightness"
+          ],
           "commands": {
             "turn_on": "SetBinaryState",
             "turn_off": "SetBinaryState",
@@ -313,7 +317,10 @@
     }
   },
   "Ember Mug": {
-    "hazardous_commands": ["set_target_temp", "set_target_temp_off"],
+    "hazardous_commands": [
+      "set_target_temp",
+      "set_target_temp_off"
+    ],
     "entities": {
       "Target Temperature": {
         "commands": {}
@@ -324,7 +331,9 @@
     }
   },
   "HOTWIRED 12V Bluetooth Heated Gear": {
-    "hazardous_commands": ["set_heat"],
+    "hazardous_commands": [
+      "set_heat"
+    ],
     "entities": {
       "Heat Level": {
         "commands": {}
@@ -332,7 +341,10 @@
     }
   },
   "Govee H5080 Smart Plug": {
-    "hazardous_commands": ["turn_on", "turn_off"],
+    "hazardous_commands": [
+      "turn_on",
+      "turn_off"
+    ],
     "entities": {
       "Plug Outlet": {
         "commands": {}
@@ -340,7 +352,9 @@
     }
   },
   "iBBQ / Inkbird BLE Meat Thermometer": {
-    "hazardous_commands": ["set_target_temp"]
+    "hazardous_commands": [
+      "set_target_temp"
+    ]
   },
   "SwitchBot BLE Device Family": {
     "entities": {
@@ -372,5 +386,61 @@
     "identification": {
       "local_name_prefix": ""
     }
+  },
+  "Boosted boards (2nd/3rd gen) and Boosted Rev — app BLE profile": {
+    "hazardous_commands": [
+      "set_lights_power",
+      "set_lights_startup",
+      "set_brake_light_pattern"
+    ],
+    "entities": {
+      "Lights": {
+        "commands": {}
+      },
+      "Lights On At Start-Up": {
+        "commands": {}
+      },
+      "Brake Light Blink": {
+        "commands": {}
+      }
+    }
+  },
+  "Concept2 Performance Monitor 5 (PM5)": {
+    "gatt_subscribe": true
+  },
+  "Sensirion SHT31 Smart Gadget (Smart Humigadget)": {
+    "gatt_poll": true
+  },
+  "Bose Sleepbuds II": {
+    "gatt_poll": true,
+    "write_fallback": true,
+    "hazardous_commands": [
+      "phone_free_on",
+      "activate_firmware"
+    ],
+    "entities": {
+      "Volume": {
+        "param_sources": {
+          "file_id": "Sound"
+        }
+      },
+      "Phone-Free Mode": {
+        "platform": "binary_sensor",
+        "commands": {},
+        "notes": "Read-only: enabling it makes the buds play a stored sound at a stored volume with no phone involved; upstream saw an unknown sound at volume 100."
+      }
+    }
+  },
+  "Hello Fairy Fairy/Curtain/Tree Lights": {
+    "hazardous_commands": [
+      "ota_enter",
+      "ota_reboot",
+      "file_data_chunk"
+    ]
+  },
+  "Govee RGBIC / DreamColor Lights (segmented)": {
+    "hazardous_commands": [
+      "telink_ota_start"
+    ]
   }
 }

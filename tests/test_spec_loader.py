@@ -207,7 +207,7 @@ device:
 
 
 
-def test_dict_command_bindings_are_skipped_at_load(tmp_path, caplog) -> None:
+def test_inline_command_bindings_keep_their_values(tmp_path, caplog) -> None:
     devices_dir = tmp_path / "devices"
     devices_dir.mkdir(parents=True)
     (devices_dir / "parameterized.yaml").write_text(
@@ -222,20 +222,17 @@ entities:
     name: Power
     commands:
       turn_on: {command: set_power, values: {enabled: 1}}
+      turn_off: {values: {enabled: 0}}
       press: safe_command
 """,
         encoding="utf-8",
     )
 
-    specs = load_specs(tmp_path)
+    entity = load_specs(tmp_path)["Parameterized Device"].entities[0]
 
-    entity = specs["Parameterized Device"].entities[0]
-    assert entity.commands == {"press": "safe_command"}
-    assert "Skipping parameterized command binding turn_on" in caplog.text
-
-    caplog.clear()
-    load_specs(tmp_path)
-    assert "Skipping parameterized command binding turn_on" not in caplog.text
+    assert entity.commands == {"turn_on": "set_power", "press": "safe_command"}
+    assert entity.command_values == {"turn_on": {"enabled": 1}}
+    assert "Skipping parameterized command binding turn_off" in caplog.text
 
 
 def test_historical_names_resolve_to_renamed_bundled_specs() -> None:

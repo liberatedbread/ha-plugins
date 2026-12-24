@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import struct
 from typing import Any
 
 from ..spec.models import FormatField, ValueType
@@ -97,13 +99,15 @@ def decode_fields(raw: bytes | bytearray, fields: list[FormatField]) -> dict[str
             continue
         chunk = data[field.offset:end]
         value = _decode_value(chunk, field.field_type, field.endianness)
-        if isinstance(value, int) and not isinstance(value, bool):
-            if field.mask is not None:
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            if field.mask is not None and isinstance(value, int):
                 value &= field.mask
                 if field.mask:
                     value >>= (field.mask & -field.mask).bit_length() - 1
             if field.scale is not None and field.scale != 1.0:
-                value *= field.scale
+                value = round(value * field.scale, 10)
             if field.value_offset is not None:
                 value += field.value_offset
         decoded[field.name] = value
@@ -279,6 +283,12 @@ def _decode_value(chunk: bytes, value_type: ValueType, endianness: str = "little
         return int.from_bytes(chunk[:1], endianness, signed=False)
     if value_type == ValueType.UINT16:
         return int.from_bytes(chunk[:2], endianness, signed=False)
+    if value_type == ValueType.UINT24:
+        return int.from_bytes(chunk[:3], endianness, signed=False)
+    if value_type == ValueType.UINT64:
+        return int.from_bytes(chunk[:8], endianness, signed=False)
+    if value_type == ValueType.FLOAT32:
+        return struct.unpack(">f" if endianness == "big" else "<f", chunk[:4])[0]
     if value_type == ValueType.UINT32:
         return int.from_bytes(chunk[:4], endianness, signed=False)
     if value_type == ValueType.INT8:

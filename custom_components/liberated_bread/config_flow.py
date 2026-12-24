@@ -58,25 +58,54 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             self._spec_name = user_input[CONF_SPEC_NAME]
-            spec = self._specs[self._spec_name]
-            if spec.device.protocol == Protocol.WIFI:
-                if _spec_is_cloud_only(spec):
-                    return await self.async_step_cloud_auth()
-                return await self.async_step_wifi_discovery()
-            if _spec_needs_aes_ecb_key(spec):
-                return await self.async_step_encryption()
-            return await self.async_step_scan()
+            advisory = self._specs[self._spec_name].device.safety_advisory or {}
+            if advisory.get("acknowledge_required"):
+                return await self.async_step_safety()
+            return await self._async_step_connect()
 
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_SPEC_NAME): vol.In(
-                        {name: name for name in sorted(self._specs)}
+                        {
+                            name: name
+                            for name, spec in sorted(self._specs.items())
+                            if spec.device.integration != "identify_only"
+                        }
                     )
                 }
             ),
         )
+
+    async def async_step_safety(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        """Make the user acknowledge a spec's safety advisory before setup."""
+        if self._spec_name is None:
+            return await self.async_step_user()
+        if user_input is not None and user_input["acknowledge"]:
+            return await self._async_step_connect()
+        advisory = self._specs[self._spec_name].device.safety_advisory or {}
+        return self.async_show_form(
+            step_id="safety",
+            data_schema=vol.Schema({vol.Required("acknowledge", default=False): bool}),
+            errors={} if user_input is None else {"base": "not_acknowledged"},
+            description_placeholders={
+                "device_type": self._spec_name,
+                "summary": str(advisory.get("summary") or "").strip(),
+                "detail": str(advisory.get("detail") or "").strip(),
+            },
+        )
+
+    async def _async_step_connect(self) -> FlowResult:
+        """Continue to the discovery step that fits the chosen spec."""
+        spec = self._specs[self._spec_name]
+        if spec.device.protocol == Protocol.WIFI:
+            if _spec_is_cloud_only(spec):
+                return await self.async_step_cloud_auth()
+            return await self.async_step_wifi_discovery()
+        if _spec_needs_aes_ecb_key(spec):
+            return await self.async_step_encryption()
+        return await self.async_step_scan()
 
     async def async_step_scan(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         """Scan for matching BLE devices and let the user select devices."""
@@ -100,7 +129,15 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 options={CONF_DEVICE_ADDRESSES: selected},
             )
 
+        errors: dict[str, str] = {}
         self._matches = await _scan_for_matches(self.hass, spec, DEFAULT_SCAN_TIMEOUT)
+        if not self._matches:
+            # Renamed devices, and specs with no matcher, can only be picked by hand.
+            self._matches = {
+                info.address: info
+                for info in bluetooth.async_discovered_service_info(self.hass)
+            }
+            errors = {"base": "pick_unrecognized"}
         if not self._matches:
             return self.async_show_form(
                 step_id="scan",
@@ -109,8 +146,9 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 description_placeholders={"device_type": self._spec_name},
             )
 
+        unnamed = "Unnamed device" if errors else spec.device.name
         choices = {
-            address: f"{info.name or spec.device.name} ({address})"
+            address: f"{info.name or unnamed} ({address})"
             for address, info in sorted(self._matches.items())
         }
         return self.async_show_form(
@@ -129,6 +167,7 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                 }
             ),
+            errors=errors,
             description_placeholders={"device_type": self._spec_name},
         )
 

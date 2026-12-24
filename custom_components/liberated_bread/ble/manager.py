@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 from bleak import BleakClient
+from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection
 from homeassistant.components import bluetooth
 from homeassistant.components.bluetooth import (
@@ -38,6 +39,7 @@ _DEVICE_REFRESH_TIMEOUT_SECONDS = 20.0
 _OPERATION_TIMEOUT_SECONDS = 30.0
 _IDLE_DISCONNECT_SECONDS = 60.0
 _CONNECT_ATTEMPTS = 3
+_SUBSCRIBE_RETRY_SECONDS = 60.0
 
 
 @dataclass
@@ -51,6 +53,8 @@ class LiberatedBreadDevice:
     state: dict[str, Any] = field(default_factory=dict)
     available: bool = True
     last_error: str | None = None
+    sequence: int = 0
+    next_subscribe: float = 0.0
 
 
 class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
@@ -154,7 +158,10 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             else self.specs.values()
         )
         for spec in candidate_specs:
-            if not service_info_matches_spec(service_info, spec):
+            # A device the user picked by address stays managed even if it was
+            # renamed or its spec has no automatic matcher.
+            picked = bool(self.selected_addresses) and spec.device.name == self.selected_spec_name
+            if not picked and not service_info_matches_spec(service_info, spec):
                 continue
             name = service_info.name or spec.device.name
             existing = self.devices.get(address)
@@ -174,7 +181,7 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 )
                 self.devices[address] = device
             self._track_unavailable(address)
-            if not _gatt_polling_enabled(spec):
+            if not _gatt_polling_enabled(spec) and not _gatt_subscribe_enabled(spec):
                 self._mark_success(device)
             self._index_state_entities(address, spec)
             self._decode_advertisement(device, service_info)
@@ -187,9 +194,40 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             for device in list(self.devices.values())
             if device.service_info is not None and _gatt_polling_enabled(device.spec)
         ]
+        refreshes.extend(
+            self._ensure_subscribed(device)
+            for device in list(self.devices.values())
+            if device.service_info is not None and _gatt_subscribe_enabled(device.spec)
+        )
         if refreshes:
             await asyncio.gather(*refreshes)
         return {address: device.state for address, device in self.devices.items()}
+
+    async def _ensure_subscribed(self, device: LiberatedBreadDevice) -> None:
+        """Hold a connection open for a device that only reports by notification."""
+        address = device.address
+        if time.monotonic() < device.next_subscribe:
+            return
+        client = self._clients.get(address)
+        if (
+            client is not None
+            and client.is_connected
+            and any(key[0] == address for key in self._notification_unsubs)
+        ):
+            return
+        try:
+            async with asyncio.timeout(_DEVICE_REFRESH_TIMEOUT_SECONDS):
+                async with self._connection_locks.setdefault(address, asyncio.Lock()):
+                    await self._client_for_operation(device, subscribe=True)
+                    if not any(key[0] == address for key in self._notification_unsubs):
+                        await self._disconnect_unlocked(address)
+                        raise ValueError("device accepted no notification subscriptions")
+        except Exception as err:  # noqa: BLE001 - isolate each device in the sweep.
+            device.next_subscribe = time.monotonic() + _SUBSCRIBE_RETRY_SECONDS
+            self._mark_failure(device, err)
+            _LOGGER.debug("Subscribing failed for %s", address, exc_info=True)
+        else:
+            self._mark_success(device)
 
     async def _refresh_device(self, device: LiberatedBreadDevice) -> None:
         address = device.address
@@ -402,7 +440,8 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             if characteristic is None or command is None:
                 raise ValueError(f"unknown command: {command_name}")
             target_char_uuid = characteristic.uuid
-        payload = encode_command(command, params or {})
+        payload = encode_command(command, params or {}, device.sequence)
+        device.sequence += 1
         if _uses_aes_ecb(characteristic):
             key = self._resolve_encryption_key(characteristic)
             payload = encrypt_aes_128_ecb(payload, key)
@@ -413,7 +452,21 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             async with asyncio.timeout(_OPERATION_TIMEOUT_SECONDS):
                 async with self._connection_locks.setdefault(device_address, asyncio.Lock()):
                     client, _ = await self._client_for_operation(device, subscribe=True)
-                    await client.write_gatt_char(target_char_uuid, payload, response=response)
+                    try:
+                        await client.write_gatt_char(
+                            target_char_uuid, payload, response=response
+                        )
+                    except BleakError:
+                        # Some units reject one of the two write types they declare.
+                        if (
+                            not device.spec.extensions.get("write_fallback")
+                            or not client.is_connected
+                            or "write_without_response" not in properties
+                        ):
+                            raise
+                        await client.write_gatt_char(
+                            target_char_uuid, payload, response=False
+                        )
                     self._mark_success(device)
                     self._schedule_idle_disconnect(device_address)
         except Exception as err:
@@ -714,6 +767,10 @@ def _gatt_polling_enabled(spec: DeviceSpec) -> bool:
     if isinstance(polling, dict):
         return polling.get("enabled") is True
     return polling is True
+
+
+def _gatt_subscribe_enabled(spec: DeviceSpec) -> bool:
+    return spec.extensions.get("gatt_subscribe") is True
 
 
 def _payload_format_matches_source(name: str, source_uuid: str | None) -> bool:

@@ -185,6 +185,7 @@ class LiberatedBreadWifiManager:
     ) -> bool:
         """Execute a command for a spec entity."""
         command = entity.commands.get(command_name, command_name)
+        params.update(entity.command_values.get(command_name, {}))
         if self._uses_soap and command == "SetBinaryState":
             # Both directions share one SOAP action, so the state has to come
             # from which command was asked for.

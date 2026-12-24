@@ -216,6 +216,10 @@ def _apply_overrides(specs: dict[str, DeviceSpec]) -> None:
                 device_overrides["read_preconditions"]
             )
 
+        for key in ("gatt_poll", "gatt_subscribe", "write_fallback"):
+            if key in device_overrides:
+                spec.extensions[key] = device_overrides[key]
+
         entity_overrides = device_overrides.get("entities") or {}
         for entity in spec.entities:
             changes = entity_overrides.get(entity.name)
@@ -224,7 +228,13 @@ def _apply_overrides(specs: dict[str, DeviceSpec]) -> None:
             for key, value in changes.items():
                 if key == "commands":
                     entity.commands = dict(value)
-                elif key in {"state_characteristic", "state_mapping", "state_field"}:
+                    entity.command_values = {}
+                elif key in {
+                    "platform",
+                    "state_characteristic",
+                    "state_mapping",
+                    "state_field",
+                }:
                     setattr(entity, key, value)
                 else:
                     entity.extensions[key] = value
