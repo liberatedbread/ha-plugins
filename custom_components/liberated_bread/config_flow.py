@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 
+from .ble.manager import has_working_entities, is_broadcast_only
 from .ble.scanner import service_info_matches_spec
 from .const import (
     CONF_AES_ECB_KEY,
@@ -72,6 +73,10 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             name: name
                             for name, spec in sorted(self._specs.items())
                             if spec.device.integration != "identify_only"
+                            and (
+                                spec.device.protocol == Protocol.WIFI
+                                or has_working_entities(spec)
+                            )
                         }
                     )
                 }
@@ -135,7 +140,9 @@ class LiberatedBreadConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Renamed devices, and specs with no matcher, can only be picked by hand.
             self._matches = {
                 info.address: info
-                for info in bluetooth.async_discovered_service_info(self.hass)
+                for info in bluetooth.async_discovered_service_info(
+                    self.hass, not is_broadcast_only(spec)
+                )
             }
             errors = {"base": "pick_unrecognized"}
         if not self._matches:
@@ -407,7 +414,8 @@ async def _scan_for_matches(
 ) -> dict[str, BluetoothServiceInfoBleak]:
     """Collect currently known and newly advertised devices matching a spec."""
     matches: dict[str, BluetoothServiceInfoBleak] = {}
-    for service_info in bluetooth.async_discovered_service_info(hass):
+    connectable = not is_broadcast_only(spec)
+    for service_info in bluetooth.async_discovered_service_info(hass, connectable):
         if service_info_matches_spec(service_info, spec):
             matches[service_info.address] = service_info
 
@@ -422,7 +430,7 @@ async def _scan_for_matches(
     unsub = bluetooth.async_register_callback(
         hass,
         _callback,
-        {"connectable": True},
+        {"connectable": connectable},
         bluetooth.BluetoothScanningMode.ACTIVE,
     )
     try:

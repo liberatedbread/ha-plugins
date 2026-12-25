@@ -26,7 +26,11 @@ from homeassistant.helpers.device_registry import DeviceInfo as HADeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from ..codec.crypto import encrypt_aes_128_ecb
-from ..codec.decoder import decode_fields, decode_payload_format
+from ..codec.decoder import (
+    can_decode_payload_format,
+    decode_fields,
+    decode_payload_format,
+)
 from ..codec.encoder import encode_command
 from ..const import DOMAIN
 from ..spec.models import Characteristic, DeviceSpec, EntityDef
@@ -102,10 +106,12 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._unsub = bluetooth.async_register_callback(
             self.hass,
             self._advertisement_callback,
-            {"connectable": True},
+            {"connectable": self._needs_connectable},
             BluetoothScanningMode.ACTIVE,
         )
-        for service_info in bluetooth.async_discovered_service_info(self.hass):
+        for service_info in bluetooth.async_discovered_service_info(
+            self.hass, self._needs_connectable
+        ):
             self._handle_service_info(service_info)
         for address in self.devices:
             self._track_unavailable(address)
@@ -146,8 +152,13 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         if address in self._unavailable_unsubs:
             return
         self._unavailable_unsubs[address] = bluetooth.async_track_unavailable(
-            self.hass, self._unavailable_callback, address
+            self.hass, self._unavailable_callback, address, self._needs_connectable
         )
+
+    @property
+    def _needs_connectable(self) -> bool:
+        spec = self.specs.get(self.selected_spec_name) if self.selected_spec_name else None
+        return spec is None or not is_broadcast_only(spec)
 
     @callback
     def _handle_service_info(self, service_info: BluetoothServiceInfoBleak) -> None:
@@ -770,14 +781,36 @@ class LiberatedBreadManager(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         device.last_error = message
 
     def _async_publish_state(self) -> None:
-        self.async_set_updated_data(
-            {address: device.state for address, device in self.devices.items()}
-        )
+        # Not async_set_updated_data: it restarts the refresh timer, so a device
+        # advertising faster than the interval would never be polled.
+        self.data = {address: device.state for address, device in self.devices.items()}
+        self.last_update_success = True
+        self.async_update_listeners()
 
 
 def _uses_aes_ecb(characteristic: Characteristic) -> bool:
     encryption = characteristic.encryption or {}
     return encryption.get("algorithm") == "aes-128-ecb"
+
+
+def is_broadcast_only(spec: DeviceSpec) -> bool:
+    """Return whether every entity depends on advertisements alone."""
+    return bool(spec.entities) and not any(
+        entity.state_characteristic or entity.commands for entity in spec.entities
+    )
+
+
+def has_working_entities(spec: DeviceSpec) -> bool:
+    """Return false when a spec's sensors have nothing that could fill them."""
+    if not is_broadcast_only(spec) or not any(
+        entity.platform in {"sensor", "binary_sensor"} for entity in spec.entities
+    ):
+        return True
+    payload_formats = spec.extensions.get("payload_formats") or {}
+    return isinstance(payload_formats, dict) and any(
+        isinstance(payload_format, dict) and can_decode_payload_format(name, payload_format)
+        for name, payload_format in payload_formats.items()
+    )
 
 
 def _gatt_polling_enabled(spec: DeviceSpec) -> bool:
@@ -827,6 +860,13 @@ def _map_entity_values(
         for target, source in entity.state_mapping.items()
         if isinstance(target, str) and isinstance(source, str)
     ]
+    if advertisement and "battery" in values:
+        # Broadcast decoders say "battery"; specs name the GATT field instead.
+        values = {
+            "battery_level": values["battery"],
+            "battery_percent": values["battery"],
+            **values,
+        }
     mapped = {target: values[source] for target, source in mappings if source in values}
     if not mapped and mappings:
         return mapped

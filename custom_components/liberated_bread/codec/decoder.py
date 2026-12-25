@@ -142,9 +142,24 @@ def decode_payload_format(
         return _decode_custom_unencrypted(data)
     if "bthome_v2" in normalized_name:
         return _decode_bthome_v2(data, payload_format)
+    if normalized_name in _RUUVI_FORMATS:
+        if company_id != _RUUVI_COMPANY_ID:
+            return {}
+        return _RUUVI_FORMATS[normalized_name](data)
 
     fields = _payload_format_fields(payload_format)
     return decode_fields(data, fields) if fields else {}
+
+
+def can_decode_payload_format(name: str, payload_format: dict[str, Any]) -> bool:
+    """Return whether decode_payload_format can ever produce values for a format."""
+    normalized_name = name.lower()
+    return (
+        normalized_name in {"h5075_advertisement", "atc_atc1441", "custom_unencrypted"}
+        or normalized_name in _RUUVI_FORMATS
+        or "bthome_v2" in normalized_name
+        or bool(_payload_format_fields(payload_format))
+    )
 
 
 def _payload_format_fields(payload_format: dict[str, Any]) -> list[FormatField]:
@@ -190,6 +205,38 @@ def _decode_h5075_advertisement(data: bytes) -> dict[str, Any]:
         "humidity": (value % 1000) / 10.0,
         "battery": data[4],
     }
+
+
+def _decode_ruuvi_5(data: bytes) -> dict[str, Any]:
+    if len(data) != 24 or data[0] != 5:
+        return {}
+    temperature = int.from_bytes(data[1:3], "big", signed=True)
+    humidity = int.from_bytes(data[3:5], "big")
+    pressure = int.from_bytes(data[5:7], "big")
+    battery = int.from_bytes(data[13:15], "big") >> 5
+    return {
+        "temperature": None if temperature == -0x8000 else round(temperature * 0.005, 3),
+        "humidity": None if humidity == 0xFFFF else round(humidity * 0.0025, 4),
+        "pressure": None if pressure == 0xFFFF else pressure + 50000,
+        "battery_voltage": None if battery == 0x7FF else battery + 1600,
+    }
+
+
+def _decode_ruuvi_3(data: bytes) -> dict[str, Any]:
+    if len(data) != 14 or data[0] != 3:
+        return {}
+    # Sign and magnitude, not two's complement.
+    temperature = (data[2] & 0x7F) + data[3] / 100
+    return {
+        "temperature": round(-temperature if data[2] & 0x80 else temperature, 2),
+        "humidity": data[1] * 0.5,
+        "pressure": int.from_bytes(data[4:6], "big") + 50000,
+        "battery_voltage": int.from_bytes(data[12:14], "big"),
+    }
+
+
+_RUUVI_COMPANY_ID = 0x0499
+_RUUVI_FORMATS = {"data_format_5": _decode_ruuvi_5, "data_format_3": _decode_ruuvi_3}
 
 
 def _decode_atc_1441(data: bytes) -> dict[str, Any]:

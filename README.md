@@ -72,13 +72,16 @@ Bluetooth Low Energy (BLE) devices require:
 - Shining glasses
 - Shining mask
 - Concept2 PM5 rowing monitor (live power, stroke rate, distance)
+- RuuviTag (temperature, humidity, pressure, battery voltage)
 - Sensirion SHT31 Smart Gadget (temperature, humidity, battery)
 - Bose Sleepbuds II (sound, volume, stop, battery)
 - Govee RGB, RGBIC and H6101/H6104 lights
 - Hello Fairy lights
 - EmazingLights Spectra hub
 
-This list is not complete; the setup dialog shows every bundled device. If a device
+This list is not complete; the setup dialog shows every device that can be set up.
+Some bundled specs describe sensors whose data cannot be decoded yet, and those are
+left out. If a device
 was renamed or has no automatic match, setup lists all nearby Bluetooth devices so
 you can pick it by address.
 

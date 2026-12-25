@@ -15,7 +15,12 @@ import pytest
 from bleak.exc import BleakError
 from test_ble_manager import _manager
 
-from custom_components.liberated_bread.ble.manager import LiberatedBreadDevice
+from custom_components.liberated_bread.ble.manager import (
+    LiberatedBreadDevice,
+    LiberatedBreadManager,
+    has_working_entities,
+    is_broadcast_only,
+)
 from custom_components.liberated_bread.ble.scanner import service_info_matches_spec
 from custom_components.liberated_bread.codec.decoder import decode_fields
 from custom_components.liberated_bread.codec.encoder import encode_command
@@ -509,3 +514,98 @@ async def test_roku_identity_comes_from_its_query_document(specs, monkeypatch) -
     assert fetched == ["http://192.0.2.1:8060/query/device-info"]
     assert (tv.display_name, tv.host, tv.port) == ("Den", "192.0.2.1", 8060)
     assert tv.identity == {"serial": "SN1", "device_id": "ID1"}
+
+
+# --- broadcast-only sensors --------------------------------------------------
+
+
+def _broadcast(manufacturer_data=None, service_data=None) -> SimpleNamespace:
+    return SimpleNamespace(
+        address="AA:BB",
+        name="Tag",
+        manufacturer_data=manufacturer_data or {},
+        service_data=service_data or {},
+        service_uuids=[],
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        # Ruuvi's published valid-data vector for format 5.
+        (
+            "0512fc5394c37c0004fffc040cac364200cdcbb8334c884f",
+            {"temperature": 24.3, "humidity": 53.49, "pressure": 100044, "battery_voltage": 2977},
+        ),
+        # Ruuvi's published invalid-data vector for format 5.
+        (
+            "058000ffffffff800080008000ffffffffffffffffffffff",
+            {"temperature": None, "humidity": None, "pressure": None, "battery_voltage": None},
+        ),
+        # The format 3 example quoted in the spec, then its negative temperature.
+        (
+            "03291a1ece1efc18f94202ca0b53",
+            {"temperature": 26.3, "humidity": 20.5, "pressure": 102766, "battery_voltage": 2899},
+        ),
+        (
+            "03298145ce1efc18f94202ca0b53",
+            {"temperature": -1.69, "humidity": 20.5, "pressure": 102766, "battery_voltage": 2899},
+        ),
+    ],
+)
+def test_ruuvi_broadcasts_reach_the_sensors(specs, payload, expected) -> None:
+    manager, device = _manager(specs["RuuviTag Environmental Sensor"])
+    manager._decode_advertisement(device, _broadcast({0x0499: bytes.fromhex(payload)}))
+    assert {
+        name.lower().replace(" ", "_"): state["value"] for name, state in device.state.items()
+    } == expected
+
+
+def test_ruuvi_ignores_other_companies(specs) -> None:
+    manager, device = _manager(specs["RuuviTag Environmental Sensor"])
+    raw = bytes.fromhex("03291a1ece1efc18f94202ca0b53")
+    manager._decode_advertisement(device, _broadcast({0x004C: raw}))
+    assert device.state == {}
+
+
+def test_xiaomi_battery_comes_from_the_broadcast(specs) -> None:
+    manager, device = _manager(specs["Xiaomi Mijia LYWSD03MMC Thermometer/Hygrometer"])
+    raw = bytes.fromhex("a4c138000001") + struct.pack(">hBBHB", 215, 48, 87, 2950, 1)
+    uuid = "0000181a-0000-1000-8000-00805f9b34fb"
+    manager._decode_advertisement(device, _broadcast(service_data={uuid: raw}))
+    assert device.state["Temperature"]["value"] == 21.5
+    assert device.state["Battery"]["value"] == 87
+
+
+@pytest.mark.asyncio
+async def test_frequent_broadcasts_do_not_postpone_polling(hass, specs) -> None:
+    manager = LiberatedBreadManager(hass, specs)
+    unsub = manager.async_add_listener(lambda: None)
+    try:
+        scheduled = manager._unsub_refresh
+        assert scheduled is not None
+        for _ in range(3):
+            manager._async_publish_state()
+        assert manager._unsub_refresh is scheduled
+    finally:
+        unsub()
+
+
+def test_setup_leaves_out_sensors_nothing_can_fill(specs) -> None:
+    withheld = {
+        name
+        for name, spec in specs.items()
+        if spec.device.protocol == "ble" and not has_working_entities(spec)
+    }
+    assert "Aranet4 CO2 Sensor (and Aranet2 / Radiation / Radon family)" in withheld
+    assert "Victron Energy Instant Readout (BLE broadcast)" in withheld
+    assert withheld.isdisjoint(
+        {
+            "RuuviTag Environmental Sensor",
+            "Govee H5075 Thermometer/Hygrometer",
+            "b-parasite Soil Moisture Sensor",
+            "Xiaomi Mijia LYWSD03MMC Thermometer/Hygrometer",
+        }
+    )
+    assert is_broadcast_only(specs["RuuviTag Environmental Sensor"])
+    assert not is_broadcast_only(specs["Xiaomi Mijia LYWSD03MMC Thermometer/Hygrometer"])

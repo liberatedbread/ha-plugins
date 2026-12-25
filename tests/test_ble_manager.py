@@ -72,7 +72,7 @@ def _manager(
     manager._notification_unsubs = {}
     manager._idle_disconnects = {}
     manager._last_read = {}
-    manager.async_set_updated_data = MagicMock()
+    manager.async_update_listeners = MagicMock()
     return manager, device
 
 
@@ -276,7 +276,7 @@ def test_live_advertisement_callback_decodes_and_recovers_device(monkeypatch) ->
     assert device.last_error is None
     assert device.state["Temperature"]["value"] == 26.8
     track_unavailable.assert_called_once_with(
-        manager.hass, manager._unavailable_callback, device.address
+        manager.hass, manager._unavailable_callback, device.address, False
     )
 
     manager._unavailable_callback(service_info)
@@ -312,7 +312,7 @@ async def test_start_and_stop_manage_unavailable_tracking(monkeypatch) -> None:
     await manager.async_stop()
 
     track_unavailable.assert_called_once_with(
-        manager.hass, manager._unavailable_callback, device.address
+        manager.hass, manager._unavailable_callback, device.address, True
     )
     unregister_advertisements.assert_called_once_with()
     unregister_unavailable.assert_called_once_with()

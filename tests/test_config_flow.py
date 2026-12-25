@@ -101,7 +101,7 @@ async def test_scan_step_with_no_matches(hass, monkeypatch) -> None:
     nearby: list = []
     monkeypatch.setattr(
         "custom_components.liberated_bread.config_flow.bluetooth.async_discovered_service_info",
-        lambda _hass: nearby,
+        lambda _hass, _connectable: nearby,
     )
     result = await flow.async_step_scan()
     assert result["type"] == "form"
