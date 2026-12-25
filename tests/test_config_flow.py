@@ -2,23 +2,25 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 pytestmark = pytest.mark.ha
 
-from custom_components.liberated_bread.const import (
-    CONF_AES_ECB_KEY,
-    CONF_DEVICE_ADDRESSES,
-    CONF_HOST,
-    CONF_WIFI_DEVICES,
-)
 from custom_components.liberated_bread.config_flow import (
     LiberatedBreadConfigFlow,
     _default_wifi_port,
     _is_mac_address,
     _spec_needs_aes_ecb_key,
+)
+from custom_components.liberated_bread.const import (
+    CONF_AES_ECB_KEY,
+    CONF_DEVICE_ADDRESSES,
+    CONF_HOST,
+    CONF_SPEC_NAME,
+    CONF_WIFI_DEVICES,
 )
 from custom_components.liberated_bread.spec.models import (
     Characteristic,
@@ -96,10 +98,40 @@ async def test_scan_step_with_no_matches(hass, monkeypatch) -> None:
         "custom_components.liberated_bread.config_flow._scan_for_matches",
         AsyncMock(return_value={}),
     )
+    nearby: list = []
+    monkeypatch.setattr(
+        "custom_components.liberated_bread.config_flow.bluetooth.async_discovered_service_info",
+        lambda _hass, _connectable: nearby,
+    )
     result = await flow.async_step_scan()
     assert result["type"] == "form"
     assert result["step_id"] == "scan"
     assert result["errors"] == {"base": "no_devices_found"}
+
+    # Something is nearby but unrecognised: offer it by address, with a warning.
+    nearby.append(SimpleNamespace(address="AA:BB", name=None))
+    result = await flow.async_step_scan()
+    assert result["errors"] == {"base": "pick_unrecognized"}
+    options = next(iter(result["data_schema"].schema.values())).config["options"]
+    assert options == [{"value": "AA:BB", "label": "Unnamed device (AA:BB)"}]
+
+
+@pytest.mark.asyncio
+async def test_safety_advisory_must_be_acknowledged(hass) -> None:
+    flow = LiberatedBreadConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+    name = "BLE Fingertip Pulse Oximeter (SP001 / \"F7\")"
+    flow.async_step_scan = AsyncMock(return_value={"type": "scanning"})
+
+    form = await flow.async_step_user({CONF_SPEC_NAME: name})
+    assert form["step_id"] == "safety"
+    assert form["description_placeholders"]["summary"]
+    refused = await flow.async_step_safety({"acknowledge": False})
+    assert refused["errors"] == {"base": "not_acknowledged"}
+    flow.async_step_scan.assert_not_awaited()
+
+    assert await flow.async_step_safety({"acknowledge": True}) == {"type": "scanning"}
 
 
 @pytest.mark.asyncio

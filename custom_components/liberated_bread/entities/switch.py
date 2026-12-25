@@ -51,28 +51,22 @@ class LiberatedBreadSwitchEntity(LiberatedBreadEntity, SwitchEntity):
 
     @property
     def is_on(self) -> bool | None:
-        mapped = self.mapped_state("value")
-        if mapped is not None:
-            return bool(mapped)
-        return self._local_is_on
+        mapped = self.mapped_is_on()
+        return self._local_is_on if mapped is None else mapped
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the switch on."""
-        command = self._entity_def.commands.get("turn_on")
-        if command:
-            await self.coordinator.write_command(
-                self._device_address, None, None, command, {"value": 1, "enabled": 1}
-            )
+        role = "turn_on" if self._entity_def.commands.get("turn_on") else "press"
+        if self._entity_def.commands.get(role):
+            await self.async_send_role(role, {"value": 1, "enabled": 1})
         self._local_is_on = True
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the switch off."""
-        command = self._entity_def.commands.get("turn_off")
-        if command:
-            await self.coordinator.write_command(
-                self._device_address, None, None, command, {"value": 0, "enabled": 0}
-            )
+        role = "turn_off" if self._entity_def.commands.get("turn_off") else "press"
+        if self._entity_def.commands.get(role):
+            await self.async_send_role(role, {"value": 0, "enabled": 0})
         self._local_is_on = False
         self.async_write_ha_state()
 

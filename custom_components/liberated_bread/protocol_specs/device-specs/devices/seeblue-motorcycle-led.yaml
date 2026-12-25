@@ -6,7 +6,11 @@ device:
   name: "Seeblue Motorcycle LED Controller"
   manufacturer: "Seeblue / LEDGlow"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "light"
+  category_hierarchy: ["light", "led"]
   notes: >
     White-label BLE module used by LEDGlow Motorcycle, LEDGlow V2, and other
     Seeblue-powered brands. SEEBlue transport envelope: [0x95, len, index,
@@ -21,8 +25,15 @@ device:
     methods:
       - type: "ble_scan"
         ble:
-          service_uuids:
-            - "0000ffe5-0000-1000-8000-00805f9b34fb"
+          local_name:
+            match: "regex"
+            value: "^LEDGlow(Moto|V2)$"
+          notes: >
+            The vendor apps scan unfiltered and match the advertised local
+            name exactly: "LEDGlowMoto" (moto app) or "LEDGlowV2" (v2 app).
+            Service-UUID filtering is not what the apps do; whether the
+            advertisement also carries the 0xFFE5 service UUID is unverified
+            from app code.
     identity:
       stable_keys: ["address"]
       display: "service_uuid"
@@ -32,16 +43,21 @@ device:
     required: false
     confidence: "medium"
     notes: >
-      No provisioning. Identify by service UUID; these controllers advertise
-      without a stable local name.
+      No provisioning. Discovery is by exact advertised local name —
+      "LEDGlowMoto" or "LEDGlowV2"; the controllers do advertise a stable
+      local name and that name is the discovery key.
     methods:
       - type: "ble_direct"
         verified: false
         description: >
           No provisioning step: the device advertises as soon as it is powered
           on and accepts a connection from any central. There is no account, no
-          network credential exchange and no pairing PIN, so a replacement
-          client only has to scan, connect and write.
+          network credential exchange and no pairing PIN. One caveat: after
+          every connect the vendor app runs an app-level handshake on SEEBlue
+          protocol 0x00 — a 7-byte message [0x00 + the last 6 bytes of the
+          phone's ANDROID_ID]. Whether the firmware rejects writes without it
+          is unverifiable from app code, so a "just write" client may or may
+          not work; implement the handshake to be safe.
         ble:
           pairing_required: false
         steps:
@@ -49,7 +65,7 @@ device:
             actor: "client"
             request:
               protocol: "ble_gatt"
-          - action: "Connect and run the documented initialization sequence, if the spec defines one."
+          - action: "Connect, then send the post-connect handshake on protocol 0x00: 7-byte message [0x00 + last 6 bytes of ANDROID_ID]."
             actor: "client"
     factory_reset:
       confidence: "low"
@@ -78,7 +94,36 @@ device:
       issued_to_client: []
       notes: >
         Anything within radio range can connect and issue commands. Physical
-        proximity is the only access control.
+        proximity is the only access control. Note the app-level handshake on
+        protocol 0x00 after every connect (see setup description); whether the
+        firmware enforces it is unverified.
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+  variants:
+    - model: "Direct"
+      identification:
+        local_name_prefix: "LEDGlowMoto"
+      notes: >
+        Dialect driven by the moto app (com.seeblue.ledglow_moto): direct_*
+        commands on protocol 0x01 plus the protocol-0x10 full snapshot.
+        The app matches the advertised name "LEDGlowMoto" exactly; the
+        prefix here is that whole name.
+    - model: "LEDGlow-V2"
+      identification:
+        local_name_prefix: "LEDGlowV2"
+      notes: >
+        Dialect driven by the v2 app (com.seeblue.ledglowv2): ledglow_v2_*
+        UI-change commands on protocol 0x10. The app matches the advertised
+        name "LEDGlowV2" exactly; the prefix here is that whole name.
+initialization:
+  - characteristic: "0000ffe4-0000-1000-8000-00805f9b34fb"
+    subscribe: true
+    notes: "Open the response channel before sending authentication or lighting commands."
 services:
   - uuid: "0000ffe5-0000-1000-8000-00805f9b34fb"
     name: "LEDGlow BLE Data Service"
@@ -87,34 +132,60 @@ services:
         name: "TX Write"
         properties: ["write"]
         notes: "SEEBlue envelope writes target this characteristic."
-        seeblue_envelope:
-          header: 0x95
-          layout: ["header", "message_length", "message_index", "protocol_id", "payload", "checksum"]
-          checksum: "8-bit two's complement over message_length through last payload byte"
-          protocols:
-            direct_lighting: 0x01
-            ledglow_snapshot: 0x10
-            ui_changed: 0x05
+        framing:
+          # No generic `checksum:` here on purpose. The enum's `sum` means the
+          # sum itself is appended, and this protocol appends its 8-bit two's
+          # complement — a consumer executing `sum` would emit a different
+          # final byte on nearly every frame. The scheme states the real
+          # algorithm; a near-miss generic value would contradict it.
+          scheme: "seeblue_envelope"
+          notes: >
+            Every command below writes its packet inside the SEEBlue envelope:
+            [0x95][message_length][message_index][protocol_id][packet][checksum].
+            The envelope's three variable bytes belong to the framing layer and
+            not to any command — message_index is a per-connection sequence
+            number the client owns, and both message_length and the checksum are
+            derived from the finished packet — so the templates below are the
+            packet alone, per the framing contract in schema.json. They used to
+            spell the framed form out with `{message_length}`/`{message_index}`/
+            `{checksum}` placeholders that no command declared or could fill,
+            which cost the whole spec its parse.
+
+            Full protocol_id map (from the app's bundled LED-glow library
+            constants): 0x00 internal
+            (post-connect auth handshake), 0x01 lighting, 0x02 response (the
+            device answers requests on this protocol), 0x03 bootloader
+            (latent OTA: the app's bootloader-flasher screen sends an Intel
+            HEX file over BLE with a version request and the opcodes start
+            update 0x01, start block 0x02 and block data 0x03, with ~2 s
+            block pacing; no firmware HEX is public; see
+            features[type: firmware_update]), 0x04 generic. Protocol 0x10 carries the
+            full LEDGlow snapshot and, in the v2 app, the UI-change commands
+            below — those use packet [0x05, ui_id, values...] where 0x05 is a
+            message-type byte, NOT the protocol_id.
+
+            Protocol 0x10 also carries typed settings-snapshot blocks in the
+            v2 app (its BLE helper's constants): type 0x06 underbody (UB),
+            0x07 white-wire (WW), 0x08 interior (IN), 0x09 ABC, 0x0A general
+            (TAB). A get-features constant 0x80 exists with no observed
+            call site.
         commands:
           direct_brake_feature:
-            description: "Direct protocol 0x01 command 0: brake feature"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x00, "{value}", "{checksum}"]
+            description: "Direct protocol 0x01 command 0: brake feature; values 1=brake off, 2=brake light on, 8=brake pulse on (bit flags)"
             protocol_id: 0x01
             command_id: 0
-            payload_template: [0x00, "{value}"]
+            template: [0x00, "{value}"]
             parameters:
               value:
                 type: "uint8"
                 min: 0
                 max: 255
           direct_set_color_1:
-            description: "Direct protocol 0x01 command 1: set RGB color 1"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x01, "{red}", "{green}", "{blue}", "{checksum}"]
+            description: "Direct protocol 0x01 command 1: set RGB colour 1"
             protocol_id: 0x01
             command_id: 1
-            payload_template: [0x01, "{red}", "{green}", "{blue}"]
+            template: [0x01, "{red}", "{green}", "{blue}"]
             parameters:
-              color_order: "rgb"
               red:
                 type: "uint8"
                 min: 0
@@ -129,10 +200,9 @@ services:
                 max: 255
           direct_set_brightness_1:
             description: "Direct protocol 0x01 command 2: set brightness 1"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x02, "{brightness}", "{checksum}"]
             protocol_id: 0x01
             command_id: 2
-            payload_template: [0x02, "{brightness}"]
+            template: [0x02, "{brightness}"]
             parameters:
               brightness:
                 type: "uint8"
@@ -140,10 +210,9 @@ services:
                 max: 255
           direct_set_speed:
             description: "Direct protocol 0x01 command 3: set animation speed"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x03, "{speed}", "{checksum}"]
             protocol_id: 0x01
             command_id: 3
-            payload_template: [0x03, "{speed}"]
+            template: [0x03, "{speed}"]
             parameters:
               speed:
                 type: "uint8"
@@ -151,28 +220,25 @@ services:
                 max: 255
           direct_set_mode:
             description: "Direct protocol 0x01 command 4: set effect mode; app sends mode_index + 1"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x04, "{mode_plus_1}", "{checksum}"]
             protocol_id: 0x01
             command_id: 4
-            payload_template: [0x04, "{mode_plus_1}"]
+            template: [0x04, "{mode_plus_1}"]
             parameters:
               mode_plus_1:
                 type: "uint8"
                 min: 1
                 max: 255
           direct_command_5_reserved:
-            description: "Direct protocol 0x01 command 5: not observed in analyzed APKs; reserved gap between mode and color 2"
+            description: "Direct protocol 0x01 command 5: not observed in analyzed APKs; reserved gap between mode and colour 2"
             protocol_id: 0x01
             command_id: 5
             observed: false
           direct_set_color_2:
-            description: "Direct protocol 0x01 command 6: set RGB color 2"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x06, "{red}", "{green}", "{blue}", "{checksum}"]
+            description: "Direct protocol 0x01 command 6: set RGB colour 2"
             protocol_id: 0x01
             command_id: 6
-            payload_template: [0x06, "{red}", "{green}", "{blue}"]
+            template: [0x06, "{red}", "{green}", "{blue}"]
             parameters:
-              color_order: "rgb"
               red:
                 type: "uint8"
                 min: 0
@@ -187,21 +253,19 @@ services:
                 max: 255
           direct_set_brightness_2:
             description: "Direct protocol 0x01 command 7: set brightness 2"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x07, "{brightness}", "{checksum}"]
             protocol_id: 0x01
             command_id: 7
-            payload_template: [0x07, "{brightness}"]
+            template: [0x07, "{brightness}"]
             parameters:
               brightness:
                 type: "uint8"
                 min: 0
                 max: 255
           direct_additional_feature:
-            description: "Direct protocol 0x01 command 8: additional feature"
-            template: [0x95, "{message_length}", "{message_index}", 0x01, 0x08, "{value}", "{checksum}"]
+            description: "Direct protocol 0x01 command 8: additional feature; values 1=hazards on, 2=hazards off, 3=dual-zone on, 4=dual-zone off"
             protocol_id: 0x01
             command_id: 8
-            payload_template: [0x08, "{value}"]
+            template: [0x08, "{value}"]
             parameters:
               value:
                 type: "uint8"
@@ -209,15 +273,14 @@ services:
                 max: 255
           full_settings_snapshot:
             description: "Full LEDGlow snapshot protocol 0x10: complete two-color state payload"
-            template: [0x95, "{message_length}", "{message_index}", 0x10, 0x01, "{on_off}", "{brightness1}", "{brightness2}", "{speed}", "{mode_plus_1}", "{red1}", "{green1}", "{blue1}", "{red2}", "{green2}", "{blue2}", "{checksum}"]
             protocol_id: 0x10
-            payload_template: [0x01, "{on_off}", "{brightness1}", "{brightness2}", "{speed}", "{mode_plus_1}", "{red1}", "{green1}", "{blue1}", "{red2}", "{green2}", "{blue2}"]
+            template: [0x01, "{on_off}", "{brightness1}", "{brightness2}", "{speed}", "{mode_plus_1}", "{red1}", "{green1}", "{blue1}", "{red2}", "{green2}", "{blue2}"]
             parameters:
-              color_order: "rgb"
               on_off:
                 type: "uint8"
                 min: 0
-                max: 1
+                max: 255
+                notes: "Vendor app emits 0xFF for on, 0x00 for off; any non-zero value may work."
               brightness1:
                 type: "uint8"
                 min: 0
@@ -258,147 +321,434 @@ services:
                 type: "uint8"
                 min: 0
                 max: 255
+          direct_power_on:
+            description: >
+              Direct-dialect power ON: full_settings_snapshot with every
+              field fixed (on_off 0xFF per the vendor app's convention, both
+              zones full-brightness white, first mode, speed 0). The Direct
+              dialect's only power path is the full-state snapshot, so a
+              constant ON necessarily writes a whole defined state; a client
+              wanting to preserve the current colours/mode should send
+              full_settings_snapshot itself.
+            verification: "reported"
+            protocol_id: 0x10
+            value: [0x01, 0xFF, 0xFF, 0xFF, 0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+          direct_power_off:
+            description: >
+              Direct-dialect power OFF: full_settings_snapshot with on_off
+              0x00 (remaining fields zeroed, mode index at its minimum).
+              Counterpart of direct_power_on.
+            verification: "reported"
+            protocol_id: 0x10
+            value: [0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
           ledglow_v2_power:
             description: "LEDGlow V2 UI change ID 0: power"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0
-            payload_template: [0x00, "{value}"]
+            template: [0x05, 0x00, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
+          ledglow_v2_power_on:
+            description: >
+              LEDGlow V2 power ON: ledglow_v2_power with the value fixed at
+              0xFF, following the family's on/off convention (the moto app's
+              snapshot builder emits 0xFF for on, 0x00 for off) — the v2
+              app's exact power byte was not separately traced.
+            verification: "reported"
+            protocol_id: 0x10
+            ui_id: 0
+            value: [0x05, 0x00, 0xFF]
+          ledglow_v2_power_off:
+            description: >
+              LEDGlow V2 power OFF: ledglow_v2_power with the value fixed at
+              0x00. Same basis as ledglow_v2_power_on.
+            verification: "reported"
+            protocol_id: 0x10
+            ui_id: 0
+            value: [0x05, 0x00, 0x00]
           ledglow_v2_color_a:
-            description: "LEDGlow V2 UI change ID 2: color A RGB"
-            protocol_id: 0x05
+            description: "LEDGlow V2 UI change ID 2: colour A RGB"
+            protocol_id: 0x10
             ui_id: 2
-            payload_template: [0x02, "{red}", "{green}", "{blue}"]
+            template: [0x05, 0x02, "{red}", "{green}", "{blue}"]
+            parameters:
+              red:
+                type: "uint8"
+                min: 0
+                max: 255
+              green:
+                type: "uint8"
+                min: 0
+                max: 255
+              blue:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_color_b:
-            description: "LEDGlow V2 UI change ID 3: color B RGB"
-            protocol_id: 0x05
+            description: "LEDGlow V2 UI change ID 3: colour B RGB"
+            protocol_id: 0x10
             ui_id: 3
-            payload_template: [0x03, "{red}", "{green}", "{blue}"]
+            template: [0x05, 0x03, "{red}", "{green}", "{blue}"]
+            parameters:
+              red:
+                type: "uint8"
+                min: 0
+                max: 255
+              green:
+                type: "uint8"
+                min: 0
+                max: 255
+              blue:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_color_c:
-            description: "LEDGlow V2 UI change ID 4: color C RGB"
-            protocol_id: 0x05
+            description: "LEDGlow V2 UI change ID 4: colour C RGB"
+            protocol_id: 0x10
             ui_id: 4
-            payload_template: [0x04, "{red}", "{green}", "{blue}"]
+            template: [0x05, 0x04, "{red}", "{green}", "{blue}"]
+            parameters:
+              red:
+                type: "uint8"
+                min: 0
+                max: 255
+              green:
+                type: "uint8"
+                min: 0
+                max: 255
+              blue:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_brightness_a:
             description: "LEDGlow V2 UI change ID 5: brightness A"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 5
-            payload_template: [0x05, "{brightness}"]
+            template: [0x05, 0x05, "{brightness}"]
+            parameters:
+              brightness:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_brightness_b:
             description: "LEDGlow V2 UI change ID 6: brightness B"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 6
-            payload_template: [0x06, "{brightness}"]
+            template: [0x05, 0x06, "{brightness}"]
+            parameters:
+              brightness:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_brightness_c:
             description: "LEDGlow V2 UI change ID 7: brightness C"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 7
-            payload_template: [0x07, "{brightness}"]
+            template: [0x05, 0x07, "{brightness}"]
+            parameters:
+              brightness:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_million_color_a:
-            description: "LEDGlow V2 UI change ID 8: million color A"
-            protocol_id: 0x05
+            description: "LEDGlow V2 UI change ID 8: million colour A"
+            protocol_id: 0x10
             ui_id: 8
-            payload_template: [0x08, "{value}"]
+            template: [0x05, 0x08, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_million_color_b:
-            description: "LEDGlow V2 UI change ID 9: million color B"
-            protocol_id: 0x05
+            description: "LEDGlow V2 UI change ID 9: million colour B"
+            protocol_id: 0x10
             ui_id: 9
-            payload_template: [0x09, "{value}"]
+            template: [0x05, 0x09, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_million_color_c:
-            description: "LEDGlow V2 UI change ID 10: million color C"
-            protocol_id: 0x05
+            description: "LEDGlow V2 UI change ID 10: million colour C"
+            protocol_id: 0x10
             ui_id: 10
-            payload_template: [0x0A, "{value}"]
+            template: [0x05, 0x0A, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_fade:
             description: "LEDGlow V2 UI change ID 11: fade"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 11
-            payload_template: [0x0B, "{value}"]
+            template: [0x05, 0x0B, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_speed:
             description: "LEDGlow V2 UI change ID 12: speed"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 12
-            payload_template: [0x0C, "{speed}"]
+            template: [0x05, 0x0C, "{speed}"]
+            parameters:
+              speed:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_music:
             description: "LEDGlow V2 UI change ID 13: music"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 13
-            payload_template: [0x0D, "{value}"]
+            template: [0x05, 0x0D, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_mode:
             description: "LEDGlow V2 UI change ID 14: mode"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 14
-            payload_template: [0x0E, "{mode}"]
+            template: [0x05, 0x0E, "{mode}"]
+            parameters:
+              mode:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_strobe:
             description: "LEDGlow V2 UI change ID 15: strobe"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 15
-            payload_template: [0x0F, "{value}"]
+            template: [0x05, 0x0F, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_white_wire_ui:
             description: "LEDGlow V2 white wire UI IDs 64-79; payload is [ui_id, values...]"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id_range: [64, 79]
-            payload_template: ["{ui_id}", "{values}"]
+            template: [0x05, "{ui_id}", "{values}"]
+            parameters:
+              ui_id:
+                type: "uint8"
+                min: 64
+                max: 79
+                description: "Which white-wire control this packet addresses; the band this command stands for."
+              values:
+                type: "bytes"
+                min_length: 1
+                description: "The control's value bytes, whose count and meaning depend on ui_id."
           ledglow_v2_interior_ui:
             description: "LEDGlow V2 interior UI IDs 0x80+; payload is [ui_id, values...]"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id_min: 0x80
-            payload_template: ["{ui_id}", "{values}"]
+            template: [0x05, "{ui_id}", "{values}"]
+            parameters:
+              ui_id:
+                type: "uint8"
+                min: 128
+                description: "Which interior control this packet addresses. The band starts at 0x80; its upper end is not known from app code."
+              values:
+                type: "bytes"
+                min_length: 1
+                description: "The control's value bytes, whose count and meaning depend on ui_id."
           ledglow_v2_system_power:
             description: "LEDGlow V2 system UI ID 0xF0: system power"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xF0
-            payload_template: [0xF0, "{value}"]
+            template: [0x05, 0xF0, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_courtesy_light:
             description: "LEDGlow V2 system UI ID 0xF1: courtesy light"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xF1
-            payload_template: [0xF1, "{value}"]
+            template: [0x05, 0xF1, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_low_voltage:
             description: "LEDGlow V2 system UI ID 0xF3: low voltage"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xF3
-            payload_template: [0xF3, "{value}"]
+            template: [0x05, 0xF3, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_auto_dim:
             description: "LEDGlow V2 system UI ID 0xF4: auto dim"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xF4
-            payload_template: [0xF4, "{value}"]
+            template: [0x05, 0xF4, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_display_brightness:
             description: "LEDGlow V2 system UI ID 0xF5: display brightness"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xF5
-            payload_template: [0xF5, "{brightness}"]
+            template: [0x05, 0xF5, "{brightness}"]
+            parameters:
+              brightness:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_courtesy_color:
-            description: "LEDGlow V2 system UI ID 0xF6: courtesy color"
-            protocol_id: 0x05
+            description: "LEDGlow V2 system UI ID 0xF6: courtesy colour"
+            protocol_id: 0x10
             ui_id: 0xF6
-            payload_template: [0xF6, "{red}", "{green}", "{blue}"]
+            template: [0x05, 0xF6, "{red}", "{green}", "{blue}"]
+            parameters:
+              red:
+                type: "uint8"
+                min: 0
+                max: 255
+              green:
+                type: "uint8"
+                min: 0
+                max: 255
+              blue:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_backlight_color:
-            description: "LEDGlow V2 system UI ID 0xF7: backlight color"
-            protocol_id: 0x05
+            description: "LEDGlow V2 system UI ID 0xF7: backlight colour"
+            protocol_id: 0x10
             ui_id: 0xF7
-            payload_template: [0xF7, "{red}", "{green}", "{blue}"]
+            template: [0x05, 0xF7, "{red}", "{green}", "{blue}"]
+            parameters:
+              red:
+                type: "uint8"
+                min: 0
+                max: 255
+              green:
+                type: "uint8"
+                min: 0
+                max: 255
+              blue:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_white_wire_system:
             description: "LEDGlow V2 system UI ID 0xF9: white wire"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xF9
-            payload_template: [0xF9, "{value}"]
+            template: [0x05, 0xF9, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
           ledglow_v2_auto_off:
             description: "LEDGlow V2 system UI ID 0xFA: auto off"
-            protocol_id: 0x05
+            protocol_id: 0x10
             ui_id: 0xFA
-            payload_template: [0xFA, "{value}"]
+            template: [0x05, 0xFA, "{value}"]
+            parameters:
+              value:
+                type: "uint8"
+                min: 0
+                max: 255
+  - uuid: "0000ffe0-0000-1000-8000-00805f9b34fb"
+    name: "LEDGlow Serial Data Service"
+    notes: >
+      Second service ("serial data channel" in the app) hosting the RX/notify
+      channel: SEEBlueLEManager fetches characteristic 0xFFE4 from THIS
+      service, not from 0xFFE5.
+    characteristics:
       - uuid: "0000ffe4-0000-1000-8000-00805f9b34fb"
         name: "RX Notify"
         properties: ["notify"]
+        notes: "Incoming SEEBlue frames; the device answers requests on protocol 0x02."
+
+features:
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["vendor_ble"]
+      transport: "ble"
+      image:
+        signing: "unknown"
+        source: "unknown"
+        format: "Intel HEX file."
+        notes: "No firmware HEX is public, and none is bundled in either app as far as the analysis found."
+      enter:
+        how: "unknown"
+        notes: >
+          The update runs on SEEBlue protocol_id 0x03 inside the ordinary
+          envelope on the TX Write characteristic: a version request, then
+          start update (opcode 0x01), then start block (0x02) and block data
+          (0x03) per block, about 2 s apart. The payloads after each opcode
+          are not recovered, so no command is declared; whether start update
+          reboots the controller or it receives the image in place is not
+          established. A client must not send protocol 0x03 frames outside a
+          real update.
+      recovery:
+        interrupted: "unknown"
+      verification: "hypothesis"
+      notes: >
+        Latent: the flasher exists in the vendor app code (static
+        analysis) but no update has been observed and no image is
+        available. The data service 0xFFE5 carries every ordinary command
+        too, so it is not listed under `services`.
 
 entities:
   - platform: "light"
     name: "Motorcycle LEDs"
+    variants: ["Direct"]
     features: ["brightness", "color", "effect"]
     state_characteristic: "0000ffe4-0000-1000-8000-00805f9b34fb"
     commands:
-      turn_on: "full_settings_snapshot"
+      turn_on: "direct_power_on"
+      turn_off: "direct_power_off"
       set_color: "direct_set_color_1"
       set_brightness: "direct_set_brightness_1"
       set_effect: "direct_set_mode"
+    notes: >
+      turn_on/turn_off write a full settings snapshot (the dialect's only
+      power path), so turning on restores the defined default state rather
+      than the last user state — see direct_power_on.
+  - platform: "light"
+    name: "Motorcycle LEDs"
+    variants: ["LEDGlow-V2"]
+    features: ["brightness", "color", "effect"]
+    state_characteristic: "0000ffe4-0000-1000-8000-00805f9b34fb"
+    commands:
+      turn_on: "ledglow_v2_power_on"
+      turn_off: "ledglow_v2_power_off"
+      set_color: "ledglow_v2_color_a"
+      set_brightness: "ledglow_v2_brightness_a"
+      set_effect: "ledglow_v2_mode"
+    notes: >
+      Binds zone A of the v2 dialect's three colour/brightness zones; zones
+      B and C remain command-only.
+
+helpful_urls:
+  - title: "LEDGlow Bluetooth installation and pairing instructions (PDF, vendor-hosted)"
+    url: "https://www.ledglow.com/Instructions/Bluetooth_Installation_and_Pairing_Instructions.pdf"
+    kind: "manual"
+    description: >
+      Vendor instructions for the LEDGlow Bluetooth controller, a sibling of this hardware. Includes the four-second power-button hold — red to yellow — that puts the controller into pairing mode.
+  - title: "LEDGlow Advanced Million Color motorcycle kit instructions (PDF)"
+    url: "https://www.motorcycleledlights.com/content/instructions/Advanced-Million-Color-Motorcycle-Kit-New-CB.pdf"
+    kind: "manual"
+    description: >
+      Full kit installation guide for the same controller family.

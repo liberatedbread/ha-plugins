@@ -6,19 +6,66 @@ device:
   name: "SmartThings Hub v2"
   manufacturer: "Samsung SmartThings"
   manufacturer_status: "active"
+  testing:
+    status: verified
+    detail: minimally-verified
+    notes: >
+      Probed live 2026-08-14 against the real hub (id D052A80000000001 at the
+      address its mDNS answers resolved to). All three documented mDNS
+      services re-observed exactly as recorded in evidence (2026-07-16):
+      _smartthings._tcp 8081 (type=hubv2, path=/), _smartthings-hedge._tcp
+      8766 (feat=ctrl), _matter._tcp 49722 (T=6). The hedge HTTPS service is
+      REAL and gated as documented: GET /devices/hub/connectionState on 8766
+      without a bearer token answers 401
+      {"error":{"code":"UnauthorizedError","message":"authentication is
+      required for rate limited endpoints"}}, and its TLS certificate CN
+      embeds the hub UUID (hla-tcp.<hub-uuid>.st,
+      matching the hedge instance name) — corroborating the CLI's
+      cert-pinning behavior. Port 9495 (CLI logcat API) answers the same 401
+      JSON with an O=SmartThings Inc. self-signed cert. Port 8081, despite
+      being the advertised primary service, REFUSED both http and https
+      connections during the probe — see the endpoint note. Not exercised:
+      anything behind the cloud-issued bearer tokens, and the reboot POST
+      (deliberately).
   protocol: "wifi"
-  transport: "websocket"
+  category: "hub"
+  transport: "https"
+  # identify_only: this project does NOT drive the hub. Every local endpoint it
+  # exposes (the hedge HTTPS API on 8766, the CLI logcat API on 9495, the Matter
+  # controller) is gated behind a cloud-issued Samsung OAuth bearer token, and
+  # the primary _smartthings._tcp service on 8081 refuses connections on current
+  # firmware — so there is nothing here the app can control without the cloud.
+  # We recognise the hub from its mDNS advertisement and stop there; the
+  # http_endpoints below are documented as evidence, not as a control surface
+  # this app can use. There is no local admin UI to deep-link to (the hub is
+  # managed entirely through the SmartThings cloud/app), so no admin_url.
+  integration: "identify_only"
   notes: >
     SmartThings Hub v2 advertises local SmartThings, Edge driver, and Matter
-    bridge services via mDNS. The primary identity is the _smartthings._tcp TXT
+    services via mDNS. The primary identity is the _smartthings._tcp TXT
     id value. _smartthings-hedge._tcp on port 8766 exposes Edge driver control
-    features, and _matter._tcp advertises the Matter bridge endpoint.
+    features, and _matter._tcp advertises the hub's Matter operational node
+    endpoint — the hub is a Matter CONTROLLER only, not a bridge: attached
+    Zigbee/Z-Wave devices are not exposed to other Matter fabrics (no
+    bridge-to-third-party-fabrics shipped through firmware 0.57.x).
+    Security note: Cisco Talos disclosed 20 vulnerabilities (incl. RCE
+    chains) in SmartThings Hub firmware 0.20.17 in 2018
+    (TALOS-2018-0539 … TALOS-2018-0581).
+    Going local: where this hub is on the LAN, the Samsung appliances on the
+    same account usually are too, and for those a cloud-free route exists. The
+    LocalThings Home Assistant integration (HACS, domain `localthings`) drives
+    Samsung SmartThings-compatible washers, dryers, refrigerators, air
+    conditioners, ovens and similar appliances directly over the LAN — OCF
+    resources over CoAP/DTLS with a locally minted client certificate (older
+    2018–2022 units: HTTPS on TCP 8888) — and needs Samsung's servers only
+    once, unauthenticated, for the first appliance. It does NOT drive this
+    hub or the Zigbee/Z-Wave devices paired to it; those stay on the hub (or
+    move to a local coordinator). A consumer that sees this hub and a Home
+    Assistant server on the same network should point the user at
+    LocalThings rather than at the cloud SmartThings integration.
   identification:
     mdns_service_type: "_smartthings._tcp.local."
     default_port: 8081
-    identity_keys:
-      primary: "hub_id"
-      display: "name"
 
   discovery:
     methods:
@@ -57,27 +104,42 @@ device:
       service, and the hub receives its identity and driver set from there.
       Local Edge drivers run on the hub afterwards, but there is no documented
       way to claim an unclaimed hub without the cloud, which is the key risk if
-      the service is retired.
+      the service is retired — and there is precedent: Samsung shut down the
+      hub v1 cloud on 2021-06-30, rendering those hubs useless.
     methods:
-      - type: "wired"
-        verified: false
-        description: "Ethernet to the router; the hub takes a DHCP lease and advertises _smartthings._tcp.local."
-        steps:
-          - action: "Connect Ethernet, insert the batteries if fitted, and apply power."
-            actor: "user"
-            expect: "Status LED settles to solid green once the hub reaches the service."
-            timeout_seconds: 300
       - type: "cloud_account"
+        name: "Ethernet, then redeem the welcome code"
+        role: "primary"
         verified: false
-        description: "The welcome code on the hub is redeemed in the vendor app, which binds the hub to a Samsung account and provisions its drivers."
-        cloud:
-          provider: "Samsung SmartThings"
-          local_alternative: >
-            None known. Edge drivers execute locally once installed, but the
-            claim step and driver distribution both require the cloud.
-        steps:
-          - action: "Redeem the welcome code printed on the underside of the hub in the vendor app."
-            actor: "user"
+        description: >
+          The hub reaches the LAN over Ethernet and is then bound to a
+          Samsung account with the welcome code printed on its underside,
+          receiving its identity and driver set from there. The second
+          phase is not optional and there is no documented way to skip it
+          — local Edge drivers run on the hub afterwards, but the hub has
+          to be claimed first.
+        stages:
+          - type: "wired"
+            name: "Get the hub onto the LAN"
+            verified: false
+            description: "Ethernet to the router; the hub takes a DHCP lease and advertises _smartthings._tcp.local."
+            steps:
+              - action: "Connect Ethernet, insert the batteries if fitted, and apply power."
+                actor: "user"
+                expect: "Status LED settles to solid green once the hub reaches the service."
+                timeout_seconds: 300
+          - type: "cloud_account"
+            name: "Redeem the welcome code into a Samsung account"
+            verified: false
+            description: "The welcome code on the hub is redeemed in the vendor app, which binds the hub to a Samsung account and provisions its drivers."
+            cloud:
+              provider: "Samsung SmartThings"
+              local_alternative: >
+                None known. Edge drivers execute locally once installed, but the
+                claim step and driver distribution both require the cloud.
+            steps:
+              - action: "Redeem the welcome code printed on the underside of the hub in the vendor app."
+                actor: "user"
     factory_reset:
       confidence: "low"
       effect: "Unclaims the hub and clears its ZigBee/Z-Wave networks; every paired radio device must be re-joined afterwards."
@@ -102,36 +164,126 @@ device:
         - "ZigBee and Z-Wave network keys"
       issued_to_client: []
 
-smartthings_local_protocol:
-  primary_service:
-    service_type: "_smartthings._tcp.local."
-    port: 8081
-  edge_driver_service:
-    service_type: "_smartthings-hedge._tcp.local."
-    port: 8766
-    transport: "WebSocket"
-    txt:
-      feat: "ctrl"
-  matter_bridge:
-    service_type: "_matter._tcp.local."
-    port: 49722
-    txt:
-      T: 6
+  pairing:
+    required: true
+    confidence: "medium"
+    security_mode: "app_layer"
+    bonding: "none"
+    pin:
+      source: "vendor_app"
+      notes: >
+        Not a code but a bearer token, and it comes from Samsung's cloud, not
+        from the hub. The official SmartThings CLI sends the signed-in
+        account's OAuth token to the driver-log API on port 9495. Per the
+        vendor app's diagnostics flow, the Edge API on port 8766 takes a
+        per-hub token that the cloud API issues to a signed-in client. No
+        local exchange, button or printed code yields either one.
+    unpair:
+      supported: "unknown"
+      notes: >
+        The tokens belong to the Samsung account, so revoking one is
+        presumably an account-side action (sign out, or revoke the app's
+        access). Whether the hub notices, and how quickly, is not
+        established. A factory reset unclaims the hub entirely.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        Nothing is done at the hub. The welcome code on its underside claims
+        the hub into a Samsung account during setup ("Redeem the welcome
+        code into a Samsung account"). That is account binding, not client
+        pairing, and it also needs the cloud.
+    notes: >
+      Every local port this hub serves is behind a cloud-issued credential.
+      This project's probe of a real hub got 401 UnauthorizedError from
+      both 8766 and 9495 without a bearer token. The token itself comes from
+      the official CLI's source and the vendor app's behaviour, and a
+      working authorised call has not been made here. The CLI also pins
+      the hub's TLS certificate, whose CN embeds the hub's UUID. If Samsung's
+      cloud goes, no new client can be authorised, which is why this spec
+      is identify_only. Joining Zigbee, Z-Wave and Matter devices to the hub
+      is a separate network join run from the SmartThings app.
+
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  smartthings_local_protocol:
+    primary_service:
+      service_type: "_smartthings._tcp.local."
+      port: 8081
+    edge_driver_service:
+      service_type: "_smartthings-hedge._tcp.local."
+      port: 8766
+      transport: "HTTPS"
+      confidence: "medium"
+      confidence_notes: >
+        App-derived, not exercised on hardware: the vendor app's hub
+        diagnostics flow discovers _smartthings-hedge._tcp.local. via mDNS and
+        matches the endpoint against its L3_HTTPS protocol, then talks to it
+        through a plain Retrofit HTTPS interface (iv/d). The feat=ctrl TXT key
+        remains probe-only — the app never reads the hedge TXT record.
+      notes: >
+        Service and port are corroborated by community observation (Nov 2024)
+        and by the vendor app's mDNS discovery. The transport is HTTPS, not
+        WebSocket: the app classifies the discovered endpoint as
+        an HTTPS diagnostics protocol. The feat=ctrl TXT key rests solely on
+        this spec's own probe — treat it as unverified.
+      auth:
+        confidence: "medium"
+        type: "bearer"
+        notes: >
+          App-derived: requests carry an Authorization: Bearer header built
+          from a cloud-issued HubEdgeAuthentication (access_token plus a
+          client public certificate), obtained from the cloud API via
+          POST /hubdevices/{hubDeviceId}/hedge/auth.
+      txt:
+        feat: "ctrl"
+    matter_controller:
+      service_type: "_matter._tcp.local."
+      port: 49722
+      confidence: "unverified"
+      notes: >
+        Hub v2 is a CSA-certified Matter CONTROLLER (not a bridge — see device
+        notes). TXT T=6 is the Matter operational-discovery kTcpSupported
+        bitmask (TCP client + server). Port 49722 is probe-observed only:
+        Matter operational discovery uses ephemeral ports, so treat it as
+        instance-specific, not normative.
+      txt:
+        T: 6
+    cloud_hedge_api:
+      confidence: "medium"
+      notes: >
+        App-derived, not hardware-verified: the vendor app also speaks a
+        cloud-side "hedge" API family for Matter and Thread management
+        (MatterService) — e.g. /hedge/request/{hubId}/devices/{deviceId}/matter/fabrics,
+        /hedge/request/{hubId}/matter/rendezvous, and
+        /hedge/request/{hubId}/thread/networkInfo — plus Matter DCL
+        vendor/product lookups. These are cloud REST endpoints reached through
+        Samsung's backend, not endpoints served by the hub itself.
+    local_https_api:
+      port: 9495
+      transport: "HTTPS"
+      notes: >
+        Undocumented local API used by the official SmartThings CLI
+        (edge:drivers:logcat, defaultLiveLogPort = 9495): GET /drivers and
+        GET /drivers/logs (Server-Sent Events), authenticated with Samsung
+        OAuth bearer headers; the CLI pins the hub's TLS server certificate
+        against its identity. Source:
+        SmartThingsCommunity/smartthings-cli src/commands/edge/drivers/logcat.ts.
 
 evidence:
   live_lan_probe:
     date: "2026-07-16"
-    address: "10.69.199.162"
-    hostname: "hubv2-0d052a8a662bc0001.local"
+    address: "192.168.1.50"
+    hostname: "hubv2-0d052a80000000001.local"
     mdns_services:
-      - service_type: "_smartthings._tcp"
+      - service_type: "_smartthings._tcp.local."
         port: 8081
         type: "hubv2"
-        id: "D052A8A662BC0001"
-      - service_type: "_smartthings-hedge._tcp"
+        id: "D052A80000000001"
+      - service_type: "_smartthings-hedge._tcp.local."
         port: 8766
         feat: "ctrl"
-      - service_type: "_matter._tcp"
+      - service_type: "_matter._tcp.local."
         port: 49722
         T: 6
 
@@ -139,13 +291,71 @@ http_endpoints:
   - method: "GET"
     path: "/"
     name: "SmartThings Local Service Root"
-    description: "Primary _smartthings._tcp service endpoint on port 8081. Edge control is advertised separately on the hedge WebSocket service."
+    status: "unverified"
+    description: "Primary _smartthings._tcp service endpoint on port 8081 (probe-observed only; the 2016 community capture's TXT path=/ supports a root path existing, but no public documentation of an HTTP API on 8081 exists). Edge control is advertised separately on the hedge HTTPS service. Live probe 2026-08-14 (firmware-current hub, id D052A80000000001): the port REFUSED both http and https connections even while the mDNS answer advertising it was fresh — on current firmware nothing listens there, so treat the advertisement as legacy identity metadata, not a usable API."
+  - method: "GET"
+    path: "/devices/hub/connectionState"
+    name: "Hub Connection State (hedge, port 8766)"
+    status: "unverified"
+    description: "App-derived, not exercised on hardware: hedge HTTPS endpoint used by the vendor app's hub diagnostics flow. Authenticated with a cloud-issued HubEdgeAuthentication bearer token (see smartthings_local_protocol.edge_driver_service.auth)."
+  - method: "GET"
+    path: "/util/diagnosticLogsDownload"
+    name: "Diagnostic Logs Download (hedge, port 8766)"
+    status: "unverified"
+    description: "App-derived, not exercised on hardware: hedge HTTPS endpoint returning the hub's diagnostic logs, same bearer auth as /devices/hub/connectionState."
+  - method: "POST"
+    path: "/util/reboot"
+    name: "Hub Reboot (hedge, port 8766)"
+    status: "unverified"
+    description: "App-derived, not exercised on hardware: hedge HTTPS endpoint that reboots the hub, same bearer auth as /devices/hub/connectionState."
+  - method: "GET"
+    path: "/drivers"
+    name: "Edge Drivers (port 9495)"
+    description: "Undocumented local HTTPS API on port 9495 used by the official SmartThings CLI (edge:drivers:logcat). Requires Samsung OAuth bearer headers; TLS server certificate pinned to the hub identity."
+  - method: "GET"
+    path: "/drivers/logs"
+    name: "Edge Driver Logs SSE (port 9495)"
+    description: "Server-Sent Events live log stream on port 9495, same OAuth + TLS pinning as /drivers (official CLI logcat.ts)."
 
 entities:
   - platform: "sensor"
     name: "Hub Status"
     state_topic: "smartthings://{hub_id}"
   - platform: "binary_sensor"
-    name: "Matter Bridge"
+    name: "Matter Controller"
     state_topic: "matter://{hub_id}"
 
+
+helpful_urls:
+  - title: "LocalThings — local Home Assistant integration for Samsung SmartThings appliances"
+    url: "https://github.com/mbillow/localthings"
+    kind: "implementation"
+    description: >
+      The recommended route off the SmartThings cloud for the Samsung
+      appliances on this hub's account (washers, dryers, refrigerators, air
+      conditioners, ovens and more): a HACS integration, domain `localthings`,
+      that talks to each appliance over the LAN (OCF over CoAP/DTLS; HTTPS on
+      TCP 8888 for 2018–2022 units) with no Samsung account. It does not drive
+      the hub itself or its Zigbee/Z-Wave children. Install in one tap with
+      https://my.home-assistant.io/redirect/hacs_repository/?owner=mbillow&repository=localthings&category=integration
+  - title: "smartthings-local — the Python library under LocalThings"
+    url: "https://github.com/QuiteYellow/SmartThings-Local"
+    kind: "implementation"
+    description: >
+      The OCF-over-CoAP/DTLS transport LocalThings is built on (PyPI
+      `smartthings-local`), including OCF multicast discovery on UDP 5683
+      and the client-certificate setup. The place to start for a non-Home
+      Assistant client.
+  - title: "Home Assistant SmartThings integration"
+    url: "https://www.home-assistant.io/integrations/smartthings/"
+    description: "HA core integration for the SmartThings platform. Cloud API, and not the local hub protocol documented here: prefer LocalThings (above) for Samsung appliances."
+  - title: "SmartThings Hub quick start guide (PDF)"
+    url: "http://pdf.lowes.com/useandcareguides/887276268354_use.pdf"
+    kind: "manual"
+    description: >
+      Retailer-hosted copy of the vendor quick start.
+  - title: "Samsung SmartThings Hub manual"
+    url: "https://www.manualslib.com/manual/1315371/Samsung-Smartthings-Hub.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the STH-ETH-250 (v2).

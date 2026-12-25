@@ -28,7 +28,7 @@ jobs:
           python -m pip install pytest pytest-asyncio pytest-cov ruff homeassistant==2026.2.3 pytest-homeassistant-custom-component==0.13.316
 
       - name: Lint
-        run: ruff check custom_components/liberated_bread
+        run: ruff check custom_components/liberated_bread cloud_standin
 
       - name: Test
         run: pytest --cov=custom_components.liberated_bread tests

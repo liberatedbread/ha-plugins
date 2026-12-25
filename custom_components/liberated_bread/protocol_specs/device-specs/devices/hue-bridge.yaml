@@ -6,7 +6,25 @@ device:
   name: "Philips Hue Bridge"
   manufacturer: "Signify / Philips Hue"
   manufacturer_status: "active"
+  testing:
+    status: verified
+    detail: minimally-verified
+    notes: >
+      Driven live 2026-08-14 against a real BSB002 bridge (bridgeid
+      001788FFFEAABBCC, apiversion 1.78.0, swversion 1978074000), discovered
+      via _hue._tcp mDNS whose TXT bridgeid matched GET /api/config exactly.
+      GET /api/config returned the same whitelist-free config object over
+      HTTP/80 and HTTPS/443; pre-button POST /api returned the documented
+      error-101 envelope byte for byte; and unauthenticated or bogus-key
+      /clip/v2/resource requests returned 403. On 2026-11-08 a maintainer
+      manually completed link-button pairing and basic per-light on/off
+      control using the documented v1 flow, superseding the earlier stop at
+      the physical button. `minimally-verified` remains the whole-spec
+      verdict: brightness, authenticated CLIP v2 resources and eventstream,
+      sensors/groups/scenes, and BSB001/BSB003 hardware were not covered by
+      that confirmation.
   protocol: "wifi"
+  category: "hub"
   transport: "http"
   notes: >
     Hue Bridge v2 exposes a local HTTP REST API on port 80. GET /api/config
@@ -14,31 +32,100 @@ device:
     whitelist username created by POST /api while the physical link button is
     pressed. Discovery should prefer the Hue-specific mDNS service and fall
     back to UPnP/SSDP device description XML.
+
+    HTTPS / CLIP V2: current firmware also serves HTTPS on port 443 (the
+    _hue._tcp mDNS SRV record advertises 443; proper CA-issued certificates
+    since fw 1971060010). CLIP API v2 runs there: resources under
+    /clip/v2/resource/* with header "hue-application-key: <username>" (the
+    same POST /api pairing issues the key; generateclientkey:true adds an
+    entertainment clientkey), plus a server-sent event stream at
+    /eventstream/clip/v2 (HTTPS-only). Signify has announced plain-HTTP
+    retirement on the gen-2 bridge in a future firmware update — new clients
+    should target HTTPS + CLIP v2.
+
+    TLS: the HTTPS certificate is a per-device leaf whose subject CN is the
+    16-hex-char bridgeid in lowercase, issued by Signify's private bridge
+    root CA (issuer CN "root-bridge") — deliberately not a public chain, so
+    stock certificate verification fails on every Hue bridge and a client
+    must verify the Hue way instead: check the leaf CN equals the bridgeid
+    it expects (learned from mDNS TXT or GET /api/config), then pin that
+    leaf keyed by bridgeid — trust on first use. A later pin mismatch is a
+    different device or an interception, never a rotation to accept
+    silently; do not fall back to plain HTTP on a pin failure. The Bridge
+    Pro (BSB003) is HTTPS-only, so this verification path is the only way
+    to reach it at all.
+
+    N-UPNP DISCOVERY: https://discovery.meethue.com/ (no auth) returns
+    internalipaddress, id, and port (443) of registered bridges — a third
+    documented discovery method alongside mDNS and SSDP.
+
+    HUE BRIDGE PRO (BSB003, Sept 2025): HTTPS-only (no port 80 at all) and
+    no UPnP/SSDP — mDNS is the only local discovery; new MAC prefix C42996.
+    This spec's SSDP method and HTTP/80 assumptions are BSB002-only.
+
+    SECURITY: CVE-2020-6007 (Check Point, 2020) — heap overflow on long
+    Zigbee ZCL string during commissioning, RCE on bridge fw ≤ 1935144020,
+    patched in 1935144040. Pwn2Own Cork 2025: CVE-2026-3555 — Zigbee→bridge
+    heap-overflow RCE in the ipbridge "Download Blob" FSM (Synacktiv); the
+    patched family CVE-2026-3555…3562 also covers signature-verification
+    bypass and HomeKit hk_hap auth bypass (TCP 8080). Keep bridges on
+    current firmware.
+
+    FIRMWARE: public no-auth update API — GET
+    https://firmware.meethue.com/v1/checkupdate?deviceTypeId=BSB002&version=<swversion>
+    returns binaryUrl, fileSize, md5, and release notes (latest as of
+    2026-07-31: 1978074000, "1.78_SR2"). Binaries are signed/encrypted .fw2
+    containers; an md5-verified BSB002 1978074000 image is archived in the
+    verification research dir (research/hue-bridge/firmware/).
   identification:
+    mac_prefixes:
+      - prefix: "00:17:88"
+        confidence: "medium"
+        notes: >
+          Philips Lighting BV's own block, carried by the BSB001/BSB002
+          bridges (see the live probe under `examples` below). Not subdivided
+          and not a chip vendor's, so an address in it really is Philips
+          hardware -- but Philips put it on lamps, switches and sensors too,
+          so it means "something Philips made", not "a bridge".
+      - prefix: "C4:29:96"
+        confidence: "medium"
+        notes: >
+          Signify B.V., seen on the 2025 Bridge Pro (BSB003). Same caveat: the
+          block is the company's whole output, not this product.
     mdns_service_type: "_hue._tcp.local."
-    ssdp_search_targets:
-      - "upnp:rootdevice"
-      - "urn:schemas-upnp-org:device:Basic:1"
+    # No ssdp_search_targets. The bridge answers `upnp:rootdevice` and
+    # `urn:schemas-upnp-org:device:Basic:1`, but so does every router, printer,
+    # NAS and smart TV on the link — they are the generic UPnP announcements,
+    # not Philips identifiers. Declaring them here made every UPnP root device
+    # on the network match this spec and get badged "Philips Hue Bridge".
+    # The `discovery` block below still documents them, because they ARE how
+    # you find the bridge; they just cannot say that what you found is one.
+    # `_hue._tcp` (above) is the identifying signal.
     default_port: 80
-    identity_keys:
-      primary: "bridgeid"
-      secondary: "mac"
-      tertiary: "udn"
-      display: "name"
+    # Port note: the v1 HTTP API below still answers on 80 (2026-07 live
+    # probe), but Signify has announced HTTP retirement on the gen-2 bridge,
+    # and mDNS advertises 443 on current firmware — prefer the advertised
+    # port and HTTPS/CLIP v2 for new clients.
 
   discovery:
+    # Third method (no schema fit): N-UPnP cloud discovery at
+    # https://discovery.meethue.com/ — unauthenticated, returns
+    # internalipaddress / id / port of registered bridges. See device.notes.
     methods:
       - type: "mdns"
         mdns:
           service_type: "_hue._tcp.local."
-          port: 80
-          txt_record_keys: ["bridgeid", "apiversion", "modelid", "mac"]
+          # Current firmware advertises port 443 (HTTPS primary); 2019-era
+          # firmware advertised 80. Clients should use the advertised port.
+          port: 443
+          # Real TXT records contain ONLY bridgeid + modelid (2019 avahi
+          # dump; 2024 hyperion-ng capture). No apiversion, no mac —
+          # apiversion is available from GET /api/config instead.
+          txt_record_keys: ["bridgeid", "modelid"]
           identity_mapping:
             stable_keys:
               - source: "txt:bridgeid"
                 key: "bridgeid"
-              - source: "txt:mac"
-                key: "mac"
             display:
               source: "name"
       - type: "ssdp"
@@ -74,47 +161,78 @@ device:
       client has to be authorized by the physical link button. Only the second
       step is a protocol flow.
     methods:
-      - type: "wired"
-        verified: false
-        description: >
-          Plug the bridge into the router with Ethernet and power it. It takes
-          a DHCP lease and starts answering mDNS/SSDP; there is no WiFi
-          passphrase to transfer, so there is no setup AP and no credential
-          encryption problem.
-        steps:
-          - action: "Connect the bridge to the LAN over Ethernet and apply power."
-            actor: "user"
-            expect: "All three front LEDs light; the bridge answers _hue._tcp.local."
-            timeout_seconds: 120
       - type: "button_pairing"
-        verified: false
+        name: "Ethernet, then the link button"
+        role: "primary"
+        verified: true
         description: >
-          The bridge issues an API username (whitelist entry) to any client
-          that asks within roughly 30 seconds of the physical link button being
-          pressed. This is a proximity proof, not an account: no cloud login is
-          involved and the username keeps working after the vendor cloud goes
-          away.
-        steps:
-          - action: "POST /api with a devicetype string to confirm the bridge rejects unauthorized clients."
-            actor: "client"
-            request:
-              protocol: "http"
-              action: "POST /api"
-              arguments:
-                - name: "devicetype"
-                  type: "string"
-                  required: true
-                  description: "application#instance identifier, e.g. opengreeniot#hub."
-            expect: "Error type 101, 'link button not pressed' — proves the bridge is reachable and unpaired."
-          - action: "Press the round link button on the top of the bridge."
-            actor: "user"
-          - action: "Repeat POST /api within the pairing window."
-            actor: "client"
-            request:
-              protocol: "http"
-              action: "POST /api"
-            expect: "success.username — store it; it is the only credential needed for all later control."
-            timeout_seconds: 30
+          Two things have to happen and neither is a choice: the bridge
+          reaches the LAN over Ethernet — it has no Wi-Fi radio and no
+          credential provisioning of its own — and then the client is
+          authorized by a physical button press, which is the only part
+          that is a protocol. A client that stops after the first phase
+          has a bridge it cannot talk to.
+        stages:
+          - type: "wired"
+            name: "Get the bridge onto the LAN"
+            verified: true
+            description: >
+              Plug the bridge into the router with Ethernet and power it. It takes
+              a DHCP lease and starts answering mDNS/SSDP; there is no WiFi
+              passphrase to transfer, so there is no setup AP and no credential
+              encryption problem.
+            steps:
+              - action: "Connect the bridge to the LAN over Ethernet and apply power."
+                actor: "user"
+                expect: "All three front LEDs light; the bridge answers _hue._tcp.local."
+                timeout_seconds: 120
+          - type: "button_pairing"
+            name: "Authorize this client at the link button"
+            verified: true
+            description: >
+              The bridge issues an API username (whitelist entry) to any client
+              that asks within roughly 30 seconds of the physical link button being
+              pressed. This is a proximity proof, not an account: no cloud login is
+              involved and the username keeps working after the vendor cloud goes
+              away. commands.create_user is this flow as an executable command —
+              poll it every couple of seconds; error type 101 means keep waiting,
+              not failure.
+            issues_credentials:
+              username:
+                command: "create_user"
+                reply_path: "[0].success.username"
+                notes: >
+                  The value every later request's `credential:username` parameter
+                  names. Store it keyed by bridgeid, not IP.
+              clientkey:
+                command: "create_user"
+                reply_path: "[0].success.clientkey"
+                request_condition: "generateclientkey: true"
+                notes: >
+                  Entertainment DTLS PSK, issued only at create time — a re-pair
+                  without generateclientkey never sees it again, which is why
+                  create_user sends it unconditionally.
+            steps:
+              - action: "POST /api with a devicetype string to confirm the bridge rejects unauthorized clients."
+                actor: "client"
+                request:
+                  protocol: "http"
+                  action: "POST /api"
+                  arguments:
+                    - name: "devicetype"
+                      type: "string"
+                      required: true
+                      description: "application#instance identifier, e.g. opengreeniot#hub."
+                expect: "Error type 101, 'link button not pressed' — proves the bridge is reachable and unpaired."
+              - action: "Press the round link button on the top of the bridge."
+                actor: "user"
+              - action: "Repeat POST /api within the pairing window."
+                actor: "client"
+                request:
+                  protocol: "http"
+                  action: "POST /api"
+                expect: "success.username — store it; it is the only credential needed for all later control."
+                timeout_seconds: 30
     factory_reset:
       confidence: "medium"
       effect: >
@@ -146,55 +264,431 @@ device:
         - "ZigBee network key for paired lights"
       issued_to_client:
         - "API username (bearer-equivalent; sent in the URL path on plain HTTP)"
+        - "Entertainment clientkey (16-byte DTLS PSK, hex) — only obtainable at create time, so create_user always asks for it"
       notes: >
         The username is transmitted in the URL on unencrypted HTTP and never
         expires on its own. Treat it as a long-lived LAN secret and delete
-        unused whitelist entries.
+        unused whitelist entries. CLIP v2 sends the same credential in the
+        hue-application-key header over HTTPS, keeping it out of URLs.
 
+  pairing:
+    required: true
+    confidence: "high"
+    # Not a BLE concept here: the bridge's "pairing" is a physical-proximity
+    # proof that issues an API username over the LAN.
+    security_mode: "app_layer"
+    bonding: "none"
+    pin:
+      source: "user_chosen"
+      notes: >
+        There is no code to type. The client sends a devicetype string it
+        chooses itself and the bridge returns a username; possession of the
+        button is the entire proof. Store the username — it is the only
+        credential every later request needs, and it keeps working after the
+        vendor cloud is gone.
+    exclusivity:
+      single_connection: false
+      single_bond: false
+      recovery: >
+        Nothing to clear. The bridge keeps a whitelist rather than a single
+        bond, so a new client is added alongside existing ones and pairing
+        again never costs anyone else their access.
+    unpair:
+      supported: true
+      requires_factory_reset: false
+      clears: "One whitelist entry — that client's username, and nothing else."
+      notes: >
+        Whitelist entries are deleted individually through the bridge's own
+        API, so revoking a client that has been lost or handed on does not
+        disturb the rest of the household.
+    enter_pairing_mode:
+      required: true
+      window_seconds: 30
+      procedures:
+        - name: "Press the link button on top of the bridge"
+          verified: true
+          basis: >
+            Philips Hue's published API documentation, the live pre-button
+            error-101 reply on 2026-08-14, and the maintainer's completed
+            link-button pairing and basic light-control check on 2026-11-08.
+          power_state: "on"
+          press_count: 1
+          steps:
+            - action: "Press the round link button on the top of the bridge."
+              actor: "user"
+            - action: "Repeat the create_user POST every couple of seconds until it succeeds."
+              actor: "client"
+              timeout_seconds: 30
+              expect: "success.username in the response; error type 101 means keep polling."
+      notes: >
+        The window is roughly thirty seconds and a client should poll rather
+        than ask once — error type 101, "link button not pressed", is the
+        normal answer until it is, and it doubles as a useful reachability
+        check before sending the user across the room.
 evidence:
   live_lan_probe:
     date: "2026-07-16"
-    address: "10.69.200.190"
+    address: "192.168.1.50"
     modelid: "BSB002"
     hardware: "Hue Bridge v2 square"
     api_version: "1.78.0"
-    serial: "00178861fcb0"
-    mac: "00:17:88:61:fc:b0"
-    bridgeid: "001788FFFE61FCB0"
+    serial: "001788aabbcc"
+    mac: "00:17:88:aa:bb:cc"
+    bridgeid: "001788FFFEAABBCC"
     protocol: "REST API on port 80"
+
+payload_formats:
+  V1Envelope:
+    description: >
+      The CLIP v1 outcome envelope. Every v1 write and the pairing call
+      answer HTTP 200 with a JSON ARRAY of outcome objects — one element per
+      attribute touched, each either a success or an error — never a bare
+      object. The HTTP status code says nothing; a client reads outcomes
+      from the envelope. The `envelope` block below is the decodable form
+      of the parse_rules: container, success/error keys, and which error
+      types are a retry, a re-pair, or a documented precondition.
+    parse_rules:
+      - "Parse the body as JSON. An array is an outcome envelope, one element per attribute or request; a bare object is a successful GET reply."
+      - "An element {\"success\": {…}} acknowledges one attribute write (key = attribute path, value = accepted value); {\"error\": {…}} carries integer `type`, string `address`, string `description`."
+      - "error.type 101 (link button not pressed) is create_user's keep-polling signal, not a failure."
+      - "error.type 1 (unauthorized user) means the stored username no longer exists on the bridge — surface re-pairing; retrying cannot succeed."
+      - "error.type 201 (parameter not modifiable) is the answer to writing bri while the light is off — carry \"on\": true in the same write, as light_set_brightness does."
+      - "A mixed envelope is possible: a write touching two attributes can succeed on one and error on the other, so check every element."
+    example: '[{"error":{"type":101,"address":"","description":"link button not pressed"}}]'
+    # The six parse_rules above, as data a decoder can follow. The prose
+    # stays as the readable form; this block is the executable one.
+    envelope:
+      container: "array"
+      success_key: "success"
+      error_key: "error"
+      error_type_path: "type"
+      error_description_path: "description"
+      error_types:
+        "101":
+          class: "retry"
+          description: "link button not pressed"
+          remedy: >
+            create_user's keep-polling signal, not a failure: send the same
+            request every couple of seconds through the ~30 s window until
+            the envelope turns into a success element.
+        "1":
+          class: "repair"
+          description: "unauthorized user"
+          remedy: >
+            The stored username no longer exists on the bridge (whitelist
+            entry deleted, or the bridge was reset). Retrying cannot succeed;
+            surface re-pairing through the link-button flow.
+        "201":
+          class: "precondition"
+          description: "parameter not modifiable"
+          remedy: >
+            The answer to writing bri while the light is off. Carry "on":
+            true in the same write, as light_set_brightness does.
+
+commands:
+  create_user:
+    description: >
+      Ask the bridge for a whitelist username while the physical link button
+      is pressed. This is the whole pairing flow — no account, no cloud, no
+      expiry. Poll it: the same request answers error type 101 until the
+      button is pressed and success afterwards, so a client sends it every
+      couple of seconds through the ~30 s window rather than trying to
+      detect the press any other way.
+    transport: "http"
+    method: "POST"
+    path: "/api"
+    arguments:
+      devicetype: "{devicetype}"
+      generateclientkey: true
+    parameters:
+      devicetype:
+        type: "string"
+        required: true
+        description: >
+          Client identifier the whitelist entry is filed under, spelled
+          "application#instance" (e.g. "opengreeniot#hub"). The bridge
+          stores it verbatim in its whitelist, so make it say who you are;
+          community documentation bounds the halves at roughly 20 and 19
+          characters.
+    returns:
+      - name: "username"
+        type: "string"
+        description: >
+          The credential every later request path embeds. Issued once; store
+          it keyed by bridgeid — the IP is a DHCP lease, the bridgeid is the
+          device — and it keeps working until its whitelist entry is deleted
+          or the bridge is factory reset.
+      - name: "clientkey"
+        type: "string"
+        description: >
+          16-byte hex PSK for the DTLS Entertainment streaming channel.
+          Only obtainable at creation time — which is why generateclientkey
+          is sent unconditionally — so store it beside the username even
+          though nothing in this spec drives Entertainment yet.
+    verification: "confirmed"
+    example_body: '{"devicetype":"opengreeniot#hub","generateclientkey":true}'
+    example_notes: >
+      Rendered with devicetype "opengreeniot#hub". Arguments render as
+      compact JSON in declared order; generateclientkey is a literal this
+      command has already decided, exactly as an on command's on:true is.
+    notes: >
+      Answers 200 OK either way — the v1 API wraps outcomes in a JSON array
+      envelope, error type 101 ("link button not pressed") until the button
+      is pressed and success with the credentials after. 101 is the
+      keep-waiting signal, not a failure. Both envelopes are verbatim on the
+      Create User endpoint entry below.
+
+  light_turn_on:
+    description: "Switch one light behind the bridge on."
+    transport: "http"
+    method: "PUT"
+    path: "/api/{username}/lights/{id}/state"
+    arguments:
+      "on": true
+    parameters:
+      username:
+        type: "string"
+        source: "credential:username"
+        description: >
+          The stored pairing credential; see create_user. No default,
+          deliberately: an unpaired client must fail this send visibly
+          rather than issue a request the bridge answers with error type 1
+          (unauthorized user).
+      id:
+        type: "string"
+        source: "instance:id"
+        description: >
+          Which light, from the enumeration the Hue Light entity's
+          state_command returns. The ids are the bridge's own ("1", "2", …),
+          stable across reboots but not across a factory reset.
+    verification: "confirmed"
+    example_body: '{"on":true}'
+    notes: >
+      The reply acknowledges the request rather than reporting resulting
+      state — read the Lights endpoint back after any write. The "on" key is
+      quoted because unquoted `on` is a boolean in YAML 1.1, and this file
+      is read by YAML 1.1 parsers; the wire spelling is the three bare
+      characters.
+
+  light_turn_off:
+    description: "Switch one light behind the bridge off."
+    transport: "http"
+    method: "PUT"
+    path: "/api/{username}/lights/{id}/state"
+    arguments:
+      "on": false
+    parameters:
+      username:
+        type: "string"
+        source: "credential:username"
+        description: "As light_turn_on."
+      id:
+        type: "string"
+        source: "instance:id"
+        description: "As light_turn_on."
+    verification: "confirmed"
+    example_body: '{"on":false}'
+
+  light_set_brightness:
+    description: >
+      Set one light's brightness, switching it on in the same write.
+    transport: "http"
+    method: "PUT"
+    path: "/api/{username}/lights/{id}/state"
+    arguments:
+      "on": true
+      bri: "{bri}"
+    parameters:
+      bri:
+        type: "integer"
+        required: true
+        min: 1
+        max: 254
+        description: >
+          Brightness the light holds while on, 1–254. NOT 0–255: 0 is not
+          "off" (off is the on flag), and 255 is out of range. A consumer
+          mapping a percentage slider should round into this range rather
+          than trust its ends.
+      username:
+        type: "string"
+        source: "credential:username"
+        description: "As light_turn_on."
+      id:
+        type: "string"
+        source: "instance:id"
+        description: "As light_turn_on."
+    verification: "reported"
+    example_body: '{"on":true,"bri":200}'
+    example_notes: >
+      Rendered with bri=200. bri is declared an integer, so it renders as a
+      JSON number, never a quoted string — a renderer substitutes by the
+      declared parameter type. on:true rides along deliberately: a bare bri
+      sent to a light that is off answers error type 201 ("parameter, bri,
+      is not modifiable. Device is set to off."), so the one write carries
+      both.
 
 http_endpoints:
   - method: "GET"
     path: "/api/config"
     name: "Bridge Config"
-    description: "Unauthenticated bridge info including name, bridgeid, MAC, modelid, software version, API version, and network settings."
+    description: >
+      Unauthenticated bridge identity: name, bridgeid, MAC, modelid, API and
+      software versions. This is the short form the bridge answers without a
+      username (the full config — whitelist, network settings — lives at
+      /api/{username}/config); it is how a client learns the bridgeid when
+      discovery could not say (SSDP finds the bridge, but only mDNS TXT
+      carries bridgeid), and the bridgeid is also what the HTTPS
+      certificate's CN must equal — see the TLS paragraph in device.notes.
     response_body:
       content_type: "application/json"
+      fields:
+        - name: "bridgeid"
+          type: "string"
+          description: >
+            16-hex-char bridge identity, uppercase: the MAC with FFFE
+            spliced into the middle (EUI-64). The stable key everything
+            else — credentials, TLS pins, scan identity — is filed under.
+        - name: "modelid"
+          type: "string"
+          description: "BSB001 (v1 round), BSB002 (v2 square), BSB003 (2025 Bridge Pro)."
+        - name: "apiversion"
+          type: "string"
+          description: "CLIP v1 API version, e.g. 1.78.0."
+        - name: "swversion"
+          type: "string"
+          description: "Firmware build, e.g. 1978074000."
+        - name: "mac"
+          type: "string"
+          description: "Ethernet MAC, lowercase colon-separated."
+        - name: "name"
+          type: "string"
+          description: "User-assigned bridge name; defaults to 'Philips hue'."
+      example: '{"name":"Philips hue","datastoreversion":"178","swversion":"1978074000","apiversion":"1.78.0","mac":"00:17:88:aa:bb:cc","bridgeid":"001788FFFEAABBCC","factorynew":false,"replacesbridgeid":null,"modelid":"BSB002","starterkitid":""}'
   - method: "POST"
     path: "/api"
     name: "Create User"
-    description: "Press-link pairing endpoint that creates a whitelist username when the bridge link button has been pressed."
+    description: >
+      Press-link pairing endpoint that creates a whitelist username when the
+      bridge link button has been pressed. HTTP status is 200 either way;
+      outcomes ride the v1 array envelope (payload_formats.V1Envelope, whose
+      example is this endpoint's pre-press reply verbatim). Error type 101
+      is the keep-polling signal, not a failure; after the button, the
+      success envelope in the example below. commands.create_user is the
+      executable form of this call.
     request_body:
       content_type: "application/json"
       fields:
         - name: "devicetype"
           type: "string"
           required: true
-          description: "Application identifier used for the created Hue whitelist username."
+          description: "Application identifier used for the created Hue whitelist username, spelled application#instance."
+        - name: "generateclientkey"
+          type: "boolean"
+          description: >
+            Ask for the Entertainment DTLS PSK alongside the username. Only
+            honoured at creation time — a username created without it can
+            never get one — so always send true.
+      example: '{"devicetype":"opengreeniot#hub","generateclientkey":true}'
     response_body:
       content_type: "application/json"
+      fields:
+        - name: "username"
+          type: "string"
+          description: "Whitelist credential, ~40 URL-safe characters; every authenticated v1 path embeds it."
+        - name: "clientkey"
+          type: "string"
+          description: "32 hex chars — the 16-byte Entertainment PSK. Present only when generateclientkey was sent."
+      example: '[{"success":{"username":"nUP9k2sQ4vG7xB3fA6hJ8dL1mZ5cR0eT9yW2uI4o","clientkey":"E39B1C9F76A2D48C0FA3B5E7D216C84A"}}]'
   - method: "GET"
     path: "/api/{username}/lights"
     name: "Lights"
-    description: "Enumerate Hue lights paired to the bridge."
+    description: >
+      Enumerate Hue lights paired to the bridge. The reply is a JSON object
+      keyed by light id — enumeration and every light's full state in one
+      request, which is exactly what the Hue Light entity's instances block
+      binds. Poll this, never the lights one at a time: community rate-limit
+      guidance is roughly ten light writes a second and far fewer
+      whole-bridge reads. Real replies carry more keys per light than the
+      example (capabilities, config, swupdate); the example is the
+      load-bearing subset, with one colour light that is on and one dimmable
+      light that is off.
     response_body:
       content_type: "application/json"
+      example: |
+        {
+          "1": {
+            "state": {"on": true, "bri": 254, "hue": 8418, "sat": 140,
+                      "effect": "none", "xy": [0.4573, 0.4100], "ct": 366,
+                      "alert": "select", "colormode": "ct",
+                      "mode": "homeautomation", "reachable": true},
+            "type": "Extended color light",
+            "name": "Kitchen counter",
+            "modelid": "LCT016",
+            "manufacturername": "Signify Netherlands B.V.",
+            "productname": "Hue color lamp",
+            "uniqueid": "00:17:88:01:0a:1b:2c:3d-0b",
+            "swversion": "1.108.7"
+          },
+          "2": {
+            "state": {"on": false, "bri": 77, "alert": "select",
+                      "mode": "homeautomation", "reachable": true},
+            "type": "Dimmable light",
+            "name": "Hallway",
+            "modelid": "LWB010",
+            "manufacturername": "Signify Netherlands B.V.",
+            "productname": "Hue white lamp",
+            "uniqueid": "00:17:88:01:0a:4e:5f:60-0b",
+            "swversion": "1.108.7"
+          }
+        }
   - method: "PUT"
     path: "/api/{username}/lights/{id}/state"
     name: "Set Light State"
-    description: "Set on/off, brightness, color, color temperature, effects, or alert state for a light."
+    description: >
+      Set on/off, brightness, colour, colour temperature, effects, or alert
+      state for a light. The reply acknowledges each changed attribute (see
+      the example) rather than reporting resulting state, so a client reads
+      Lights back after writing. Sending bri (or any modifiable attribute)
+      to a light that is off answers error type 201 — carry "on": true in
+      the same write, as light_set_brightness does.
     request_body:
       content_type: "application/json"
+      fields:
+        - name: "on"
+          type: "boolean"
+          description: "Relay state. The only attribute writable while the light is off."
+        - name: "bri"
+          type: "integer"
+          min: 1
+          max: 254
+          description: "Brightness held while on; see commands.light_set_brightness."
+        - name: "hue"
+          type: "integer"
+          min: 0
+          max: 65535
+          description: "Hue angle scaled to 16 bits (65535 ≈ 360°). Colour lights only."
+        - name: "sat"
+          type: "integer"
+          min: 0
+          max: 254
+          description: "Saturation, 0 white to 254 full colour. Colour lights only."
+        - name: "xy"
+          type: "array"
+          description: "CIE 1931 [x, y] point, each 0.0–1.0. The colormode colour apps usually drive."
+        - name: "ct"
+          type: "integer"
+          min: 153
+          max: 500
+          unit: "mired"
+          description: "Colour temperature in mireds: 153 ≈ 6500 K cold, 500 = 2000 K warm."
+        - name: "transitiontime"
+          type: "integer"
+          unit: "100ms"
+          description: "Fade duration in deciseconds; the bridge defaults to 4 (400 ms) when absent."
+      example: '{"on":true,"bri":200}'
+    response_body:
+      content_type: "application/json"
+      example: '[{"success":{"/lights/1/state/on":true}},{"success":{"/lights/1/state/bri":200}}]'
   - method: "GET"
     path: "/api/{username}/sensors"
     name: "Sensors"
@@ -213,17 +707,64 @@ http_endpoints:
     description: "Enumerate bridge scenes."
     response_body:
       content_type: "application/json"
+  - method: "GET"
+    path: "/clip/v2/resource"
+    name: "CLIP v2 Resources"
+    description: "CLIP API v2 resource tree (devices, lights, rooms, scenes, …) over HTTPS/443. Requires header 'hue-application-key: <username>'; the same POST /api pairing issues the key (generateclientkey:true adds an entertainment clientkey)."
+    response_body:
+      content_type: "application/json"
+  - method: "GET"
+    path: "/eventstream/clip/v2"
+    name: "CLIP v2 Event Stream"
+    description: "Server-sent event stream for CLIP v2 state changes. HTTPS-only, same hue-application-key header."
+    response_body:
+      content_type: "text/event-stream"
 
 entities:
   - platform: "light"
     name: "Hue Light"
-    state_topic: "/api/{username}/lights/{id}"
+    instances:
+      keyed_by: "id"
+      label_path: "name"
+    state_command: "Lights"
+    state_mapping:
+      is_on: "state.on"
+      brightness: "state.bri"
     commands:
-      turn_on: "/api/{username}/lights/{id}/state"
-      turn_off: "/api/{username}/lights/{id}/state"
-      set_brightness: "/api/{username}/lights/{id}/state"
-      set_color: "/api/{username}/lights/{id}/state"
+      turn_on: "light_turn_on"
+      turn_off: "light_turn_off"
+      set_brightness: "light_set_brightness"
+    notes: >
+      One entity, stamped out per light. The Lights endpoint answers a JSON
+      object keyed by light id, so enumeration and every child's state ride
+      one GET — poll that, never the lights one at a time, and re-read it
+      after any write because a PUT's reply is an acknowledgement, not
+      state. Brightness is 1–254 (see light_set_brightness). state.reachable
+      is worth honouring when rendering: a bulb powered off at the wall
+      keeps its last state here with reachable false, and a toggle drawn
+      live for it is a lie. Colour and colour temperature are deliberately
+      not bound yet — a set_color role needs multi-value parameters
+      (xy or ct plus colormode) that no consumer resolves today; the state
+      fields are documented on Set Light State for when one does.
+
   - platform: "sensor"
     name: "Hue Sensor"
     state_topic: "/api/{username}/sensors/{id}"
+    notes: >
+      Declarative, unlike the light above. The Sensors endpoint enumerates
+      motion, temperature, light-level and switch sensors the same instanced
+      way Lights does, but the population is heterogeneous — each sensor
+      type carries a different state shape — so binding them properly is a
+      worked pass of its own (instances plus a per-type mapping), not a
+      guessed mapping here.
 
+
+helpful_urls:
+  - title: "Home Assistant Philips Hue integration"
+    url: "https://www.home-assistant.io/integrations/hue/"
+    description: "HA core integration over the local Hue bridge API v2 (CLIP); where this protocol runs in production."
+  - title: "Philips Hue Bridge 2.0 user manual"
+    url: "https://www.manualslib.com/manual/1361361/Philips-Hue-Bridge-2-0.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the v2 bridge, including the link button this spec's pairing block depends on.

@@ -8,7 +8,10 @@ device:
   name: "OBD-II Bluetooth Adapter (ELM327 / STN)"
   manufacturer: "Generic (ELM327 clones), ScanTool.net, Vgate, LELink"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "vehicle"
   notes: >
     The dongle every vehicle target in this repo is reached through — the transport under
     the transport. Bluetooth side is a serial pipe (Classic SPP/RFCOMM or BLE GATT)
@@ -25,27 +28,46 @@ device:
     CONFIDENCE: GATT families A and B are cross-referenced against open-source BLE OBD
     clients (verification: confirmed by third-party implementations). Family C is the
     HM-10 pattern and is community-reported. The AT/ST command set is public
-    documentation. No pairing, authentication or encryption is used by most BLE adapters.
+    documentation. No pairing, authentication or encryption is used by most BLE
+    adapters — but not all: the family-A exemplar OBDLink CX bonds (pairing enabled
+    for the first 5 minutes after power-on), uses a legacy pairing PIN of 123456,
+    and always encrypts BLE communication (vendor CX adapter notes).
 
     SAFETY: OBD pin 16 is usually unswitched — a dongle left plugged in will flatten a
     battery, quickly on a motorcycle. Unplug after each session.
   identification:
-    local_name_prefix: "OBD"
+    local_name_prefixes: ["OBD", "UniCarScan"]
     service_uuids:
-      - "0000fff0-0000-1000-8000-00805f9b34fb"
       - "000018f0-0000-1000-8000-00805f9b34fb"
-      - "0000ffe0-0000-1000-8000-00805f9b34fb"
+    notes: >
+      Family B's 18F0 service is an advertised Vgate-class signal. FFE0/FFE1
+      is only the HM-10 serial-module layout, shared with unrelated devices;
+      use it for post-connect family-C routing, never scan-time identity.
   discovery:
     methods:
       - type: "ble_scan"
         ble:
           local_name:
             match: "contains"
-            value: "OBD"
+            values: ["OBD", "UniCarScan"]
           service_uuids:
-            - "0000fff0-0000-1000-8000-00805f9b34fb"
             - "000018f0-0000-1000-8000-00805f9b34fb"
-            - "0000ffe0-0000-1000-8000-00805f9b34fb"
+      - type: "bt_classic_inquiry"
+        bt_classic:
+          name:
+            match: "prefix"
+            values: ["OBDII", "OBDII-BT", "V-LINK", "Vgate", "OBDLink LX", "OBDLink MX"]
+          service_uuids: ["00001101-0000-1000-8000-00805f9b34fb"]
+          requires_discoverable_mode: false
+        verification: "reported"
+        notes: >
+          The Classic SPP members of the family: a BLE scan never sees them, and
+          a BR/EDR inquiry never sees the BLE-only members. Classic dongles are
+          discoverable whenever they have power from the connector, under a
+          fixed name -- no button and no pairing window. The SPP UUID alone
+          matches every serial module ever made, so the name list is the
+          needle; "OBDLink MX" also covers the dual-mode MX+, whose BLE side
+          the ble_scan method above finds more cheaply.
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -53,17 +75,21 @@ device:
     - model: "GATT family A (FFF0/FFF1/FFF2)"
       identification:
         service_uuids: ["0000fff0-0000-1000-8000-00805f9b34fb"]
-      notes: "OBDLink CX and a large share of generic adapters. Separate notify and write characteristics."
+      notes: "OBDLink CX (STN2310) and a large share of generic adapters. Separate notify and write characteristics. CX exception to the usual no-pairing BLE pattern: it bonds (5-minute window after power-on), legacy PIN 123456, always-encrypted link."
     - model: "GATT family B (18F0/2AF0/2AF1)"
       identification:
         service_uuids: ["000018f0-0000-1000-8000-00805f9b34fb"]
-      notes: "Vgate iCar Pro 2S BLE, LELink2. Separate notify and write characteristics."
+      notes: "Vgate iCar Pro 2S BLE. Separate notify and write characteristics."
     - model: "GATT family C (FFE0/FFE1)"
       identification:
         service_uuids: ["0000ffe0-0000-1000-8000-00805f9b34fb"]
       notes: >
         HM-10 module clones. Single bidirectional characteristic — the same pattern as the
-        MoTool Slacker. Community-reported.
+        MoTool Slacker. Community-reported. The LELink / LELink2 dongles belong here, not
+        in family B: pbutterworth/py-nissan-leaf-obd-ble (elm327.py, MIT) ships FFE0 with
+        FFE1 as both its read and write characteristic as its defaults, which its README
+        says match the LeLink OBD BLE dongle, and the Home Assistant community thread for the integration built on
+        it is about a LELink 2 (helpful_urls of nissan-leaf-obd2.yaml).
     - model: "UniCarScan UCSI-2100 (WGSoft)"
       identification:
         local_name_prefix: "UniCarScan"
@@ -86,9 +112,13 @@ device:
       identification:
         local_name_prefix: "OBDLink MX+"
       notes: >
-        STN2255 (reported). Bluetooth Classic v3.0 with MFi, so iOS, Android and Windows
-        all work. MS-CAN and SW-CAN as well as every legislated protocol — the only
-        wireless iOS adapter that reaches those manufacturer buses.
+        STN2255 on original units — now out of production per the OBDLink FRPM rev F
+        §3.1 device table; current-production MX+ uses STN2256 (reported). Dual-mode:
+        Bluetooth Classic v3.0 with MFi (SPP/iAP2) as primary link, plus a BLE GATT
+        pipe. MS-CAN and SW-CAN as well as every legislated protocol — the only
+        wireless iOS adapter that reaches those manufacturer buses. Dedicated spec:
+        device-specs/devices/obdlink-mx-plus.yaml (GATT UUIDs, button-pairing flow
+        and firmware-update mechanism recovered from the vendor app).
     - model: "Bluetooth Classic SPP (no GATT)"
       notes: >
         RFCOMM, usually channel 1, PIN 1234 / 0000 / 6789. Names OBDII, OBDII-BT, V-LINK,
@@ -105,11 +135,15 @@ device:
       frequently sold under the same listing.
     methods:
       - type: "ble_direct"
+        name: "BLE dongles: connect, usually with no pairing"
+        role: "variant"
         verified: false
         description: >
           BLE variants advertise as soon as they are powered from the connector
-          and accept a connection with no pairing. Identify by the advertised
-          name prefix plus one of the serial-service UUIDs.
+          and most accept a connection with no pairing. Identify by the advertised
+          name prefix plus one of the serial-service UUIDs. Exception: the
+          OBDLink CX bonds (pairing window for the first 5 minutes after
+          power-on, legacy PIN 123456) and always encrypts the link.
         ble:
           advertised_name: "OBD"
           pairing_required: false
@@ -127,12 +161,17 @@ device:
               An ELM327 identification string. Cloned firmware reports a
               version it does not implement, so match the adapter_profile class
               rather than trusting this string.
-      - type: "button_pairing"
+      - type: "bt_classic_pairing"
+        name: "Bluetooth Classic dongles: OS pairing, fixed PIN"
+        role: "variant"
         verified: false
         description: >
           Bluetooth Classic (SPP/RFCOMM) variants pair with the host operating
           system first, using a fixed PIN. There is no button; the PIN is the
-          proof of possession, and it is not a secret.
+          proof of possession, and it is not a secret. The link-layer facts
+          (legacy PIN mode, fixed default, single connection) are in
+          `pairing`; the socket and stream parameters are in the top-level
+          `bluetooth_classic` block.
         steps:
           - action: "Plug the adapter in and power the ignition."
             actor: "user"
@@ -185,6 +224,93 @@ device:
         radio range of a plugged-in adapter can reach the vehicle bus through
         it — worth knowing before leaving one in the connector.
 
+  pairing:
+    # This block answers for the BLE GATT families -- the link `protocol: ble`
+    # names and the one setup method 'ble_direct' (pairing_required: false)
+    # drives. The schema has no per-variant pairing, so the Classic SPP
+    # members' answer (required: true, legacy PIN) lives in
+    # `bluetooth_classic.pairing`, and the one BLE exception is in the notes.
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    pin:
+      source: "fixed_default"
+      notes: >
+        Only for the BLE exception: the OBDLink CX (GATT family A) asks for a
+        fixed passkey of 123456, the same on every unit. Other BLE adapters
+        ask for nothing. The Classic SPP members' PINs (commonly 1234, 0000
+        or 6789) are under `bluetooth_classic.pairing.pin`. None of these is
+        a secret: the PIN is proof that somebody is standing at the car with
+        the dongle in reach.
+    exclusivity:
+      single_connection: true
+      recovery: >
+        Disconnect, or forget the adapter on, the previous host as well as the
+        new one. These adapters serve one client at a time, and a phone
+        reconnecting in the background is the usual cause of an adapter that
+        "stopped working" after a second device was introduced.
+    enter_pairing_mode:
+      required: false
+      window_seconds: 300
+      notes: >
+        Most BLE adapters advertise and accept connections whenever they have
+        power from the connector. The window applies to the OBDLink CX, which
+        is pairable only for the first five minutes after power-on — plug it
+        in, then pair, in that order, or cycle the ignition and start again.
+    unpair:
+      supported: "unknown"
+      notes: >
+        Every documented route is host-side: forget the adapter in the
+        host's Bluetooth settings, on every host that has paired it; the
+        adapter is then usually paired again from scratch with the same
+        fixed PIN. Adapter-side clearing varies by product and is mostly
+        undocumented. Generic ELM327 clones have no control at all beyond
+        unplugging them, which power-cycles rather than resets. OBDLink's MX+ and LX
+        restore factory settings with a 15-second hold of the pair button
+        (see obdlink-mx-plus); OBDLink documents no equivalent for the CX,
+        and whether the restore clears stored bonds is not stated.
+    notes: >
+      Split by transport, because the family spans two radios and the schema
+      cannot give each variant its own pairing block. BLE (this block, and
+      this spec's primary transport): most adapters take a connection with no
+      pairing at all, which is what `required: false` and `security_mode:
+      none` state. The exception is family A's OBDLink CX exemplar, which
+      bonds with a fixed passkey of 123456, is pairable only for the first
+      five minutes after power-on, and always encrypts the link -- a client
+      that meets an encrypted characteristic on a family-A adapter should
+      fall back to OS-level pairing with that passkey. Bluetooth Classic SPP
+      variants always pair: with the host operating system, by legacy PIN,
+      before an application can open the socket; that answer is
+      `bluetooth_classic.pairing` (required: true).
+  host_compatibility:
+    - stack: "corebluetooth"
+      status: "incompatible"
+      link: "br_edr"
+      symptom: "no_transport"
+      cause:
+        missing_api: "rfcomm"
+      workaround: "none_known"
+      variants:
+        - "Bluetooth Classic SPP (no GATT)"
+        - "OBDLink MX Bluetooth"
+      verification: "reported"
+      basis: >
+        Vendor comparison table for the OBDLink MX Bluetooth lists iOS as
+        unsupported (https://www.obdlink.com/mxbt/); Car Scanner's adapter
+        guide states the same for every non-MFi Classic dongle
+        (https://www.carscanner.info/choosing-obdii-adapter/).
+      notes: >
+        Cause: CoreBluetooth exposes no RFCOMM, so an iPhone or iPad has no
+        way to open the SPP socket these variants are reached through; the
+        device is simply never listed. The vendor iOS path for a Classic
+        adapter is MFi (iAP2 through the ExternalAccessory framework) or
+        nothing -- the OBDLink MX+ is the MFi case and is scoped out of this
+        verdict, and the BLE GATT families are reachable from CoreBluetooth
+        like any other BLE peripheral. macOS is not covered by this verdict:
+        IOBluetooth does expose RFCOMM. Scoped to the two Classic-only
+        variants; a consumer that cannot tell the variant before connecting
+        must not read it as the family's.
 services:
   - uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
     name: "Serial Pipe (family A)"
@@ -241,6 +367,92 @@ services:
       - uuid: "0000ffe1-0000-1000-8000-00805f9b34fb"
         name: "Bidirectional Serial"
         properties: ["read", "write", "write_without_response", "notify"]
+
+bluetooth_classic:
+  variants:
+    - "Bluetooth Classic SPP (no GATT)"
+    - "OBDLink MX Bluetooth"
+  pairing:
+    required: true
+    confidence: "medium"
+    security_mode: "legacy_pin"
+    bonding: "required"
+    pin:
+      source: "fixed_default"
+      notes: >
+        Commonly 1234, 0000 or 6789, printed in the adapter's manual. A
+        default shared by enormous numbers of dongles, not a secret; no value
+        is stated because the family spans many vendors.
+    exclusivity:
+      single_connection: true
+      recovery: >
+        Remove the bond from the previous host as well as the new one. A
+        Classic dongle takes one RFCOMM connection at a time, and a phone
+        reconnecting in the background is the usual cause of an adapter that
+        stopped answering after a second device was introduced.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        Classic dongles are discoverable and pairable whenever they have power
+        from the connector; there is no button and no window.
+    notes: >
+      The Classic SPP members pair with the host operating system (a legacy
+      PIN) before any application can open the SPP socket. `device.pairing`
+      describes the BLE GATT families, which is the link this spec's
+      `protocol: ble` names.
+  dual_mode: false
+  ble_role: "none"
+  profiles:
+    - profile: "spp"
+      uuid: "00001101-0000-1000-8000-00805f9b34fb"
+      role: "control"
+      secure: true
+      verification: "reported"
+      notes: >
+        Serial Port Profile on one RFCOMM channel, usually 1. Secure socket:
+        the dongle demands a legacy PIN bond (see `pairing`), so a client
+        opens an authenticated socket to a device the host has already
+        paired; an insecure socket to an unpaired dongle is refused.
+  serial:
+    profile_uuid: "00001101-0000-1000-8000-00805f9b34fb"
+    encoding: "ascii_lines"
+    line_terminator: "0d"
+    command_terminator: "0d"
+    prompt: "3e"
+    correlation: "in_order"
+    max_in_flight: 1
+    commands_from:
+      service: "0000fff0-0000-1000-8000-00805f9b34fb"
+      characteristic: "0000fff2-0000-1000-8000-00805f9b34fb"
+    framing:
+      length_prefix: false
+      checksum: "none"
+      notes: >
+        Commands are ASCII ended by CR. A response is complete only when the
+        ELM327 prompt character '>' arrives; buffer across reads until then,
+        because a reply can land in pieces or glued to the previous one.
+        Lines inside a reply are separated by CR (CR LF with ATL1). Echo is
+        on until ATE0, so the first line of a reply is the command itself.
+    verification: "reported"
+    notes: >
+      Resolve the channel by SDP from the SPP UUID; it is usually 1, but is
+      not fixed across the family. Linux: `rfcomm bind 0 aa:bb:cc:dd:ee:ff 1`
+      gives /dev/rfcomm0, which any serial library opens. The command set is
+      the same ASCII AT/ST vocabulary the family-A write characteristic's
+      commands spell out byte for byte -- ATZ, ATI, ATE0 and the rest are
+      identical over SPP.
+  verification: "reported"
+  notes: >
+    Describes the Classic-only SPP members of the family -- the "Bluetooth
+    Classic SPP (no GATT)" and "OBDLink MX Bluetooth" variants -- which is why
+    `dual_mode` is false and `ble_role` is none here. The family as a whole
+    has Classic-only, BLE-only (GATT families A/B/C, UniCarScan) and dual-mode
+    members; the dual-mode OBDLink MX+ (Classic SPP plus iAP2 for iOS, plus a
+    BLE GATT pipe -- `ble_role` would be secondary_control) has its own spec,
+    obdlink-mx-plus. This spec stays `protocol: ble` because the BLE GATT pipe
+    is the path a BLE-only phone client drives; the Classic path is what
+    Android SPP tools such as Torque Pro require, and it is invisible to a
+    BLE-only client.
 
 obd:
   role: "adapter"
@@ -324,16 +536,16 @@ obd:
     pins:
       - pin: 6
         signal: "CAN-H"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 14
         signal: "CAN-L"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 7
         signal: "K-line"
-        verification: "confirmed"
+        verification: "reported"
       - pin: 16
         signal: "battery +12V (usually unswitched)"
-        verification: "confirmed"
+        verification: "reported"
 
   transport:
     standard: "iso15765-4"
@@ -342,10 +554,10 @@ obd:
     request_id: "0x7E0"
     response_id: "0x7E8"
     functional_id: "0x7DF"
-    verification: "confirmed"
+    verification: "reported"
 
   adapter_requirements:
-    - "Single-frame reads (mode 01/03) work on essentially any adapter including clones."
+    - "Single-frame Mode 01 reads and small Mode 03 replies work on essentially any adapter including clones. Mode 03 with three or more DTCs requires multiframe_rx on classic CAN normal addressing."
     - >
       Multi-frame ISO-TP transmit and custom request headers need sound firmware
       — an STN
@@ -364,16 +576,16 @@ obd:
       request: "01 00"
       expected_response: "41 00 ?? ?? ?? ??"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "read_dtcs"
-      description: "Mode 03 — stored diagnostic trouble codes. Single frame, works on clones."
+      description: "Mode 03 — stored DTCs. On ISO 15765-4 CAN the application response is 43, DTC count, then two bytes per DTC; parse exactly 2 + 2*count application bytes. Three DTCs need 1 + 1 + 6 = 8 bytes and therefore ISO-TP multiframe reception; collect replies from each responding ECU separately. Small zero/one/two-DTC replies can be single-frame. Separate three-DTC example: 43 03 01 23 04 56 07 89."
       command_class: "basic"
-      requires: ["single_frame"]
+      requires: ["single_frame", "multiframe_rx"]
       service: "03"
       request: "03"
       expected_response: "43 ??"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "read_vin"
       description: >
         Mode 09 PID 02 — VIN. Legislated, but the reply is multi-frame, which makes it the
@@ -384,7 +596,7 @@ obd:
       request: "09 02"
       expected_response: "49 02 ??"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
     - name: "read_vin_uds"
       description: "UDS ReadDataByIdentifier of the standard VIN DID — first step off the legislated path."
       command_class: "advanced"
@@ -393,14 +605,21 @@ obd:
       request: "22 F1 90"
       expected_response: "62 F1 90 ??"
       writes: false
-      verification: "confirmed"
+      verification: "reported"
 
   data_identifiers:
     - did: "0xF190"
       name: "VIN (standard UDS DID)"
       type: "string"
-      verification: "confirmed"
+      verification: "reported"
     - did: "0xF186"
       name: "Active diagnostic session (standard UDS DID)"
       type: "uint8"
-      verification: "confirmed"
+      verification: "reported"
+
+helpful_urls:
+  - title: "ELM327 Bluetooth OBD-II adapter installation manual (FCC exhibit, PDF)"
+    url: "https://fccid.co/api/files/s1/r6aelm327_usersmanual_1878590_5cf54a09d0.pdf"
+    kind: "manual"
+    description: >
+      User-manual exhibit filed with FCC ID R6AELM327, an unbranded ELM327 Bluetooth OBD-II adapter -- a representative member of the generic clones this spec's family covers (supported vehicle protocols, host Bluetooth pairing, PC software setup). There is no single vendor: these are unbranded clones, which is why the pairing PIN in this spec is given as a family default rather than one value.

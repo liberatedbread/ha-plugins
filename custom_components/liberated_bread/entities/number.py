@@ -48,7 +48,7 @@ class LiberatedBreadNumberEntity(LiberatedBreadEntity, NumberEntity):
     ) -> None:
         super().__init__(device_address, device_name, device_spec, entity_def, manager)
         self._command_name = entity_def.commands.get("set_value")
-        self._param = _resolve_number_parameter(device_spec, self._command_name)
+        self._param_name, self._param = self._user_parameter("set_value")
         self._local_value: float | None = None
 
         if self._param and self._param.allowed:
@@ -73,13 +73,7 @@ class LiberatedBreadNumberEntity(LiberatedBreadEntity, NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Set a new value for the number entity."""
         if self._command_name:
-            await self.coordinator.write_command(
-                self._device_address,
-                None,
-                None,
-                self._command_name,
-                {"value": int(value)},
-            )
+            await self.async_send_role("set_value", {self._param_name: int(value)})
         self._local_value = value
         self.async_write_ha_state()
 

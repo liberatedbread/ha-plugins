@@ -2,25 +2,38 @@
 # Copyright 2026 Pigs Can Fly Labs LLC
 # SPDX-License-Identifier: Apache-2.0
 #
-# UUIDs and GATT profile extracted from decompiled com.xkglow.xkchrome APK
-# via smali static analysis. All UUIDs use vendor base 458A7133-xxxx-4E37-A4A4-5D8492586977.
-# Command encoding decoded from ColorPayloadManager, MonoColorPayloadManager,
-# AnimationPayloadManager, and BluetoothLeService smali.
+# UUIDs and GATT profile extracted by static analysis of the vendor's
+# XKchrome Android app. All UUIDs use vendor base 458A7133-xxxx-4E37-A4A4-5D8492586977.
+# Command encoding decoded from the app's colour, mono-colour and animation
+# payload builders and its BLE service.
 #
-# Source: com.xkglow.xkchrome_decompiled (APK smali disassembly)
-# Report: ~/research/motorcycle-ground-effect-lighting/RESEARCH_NOTE_XKGLOW.md
+# Full research note kept locally (not committed).
 
 device:
   name: "XKGlow XKChrome Motorcycle LED Controller"
   manufacturer: "XKGlow"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "light"
+  category_hierarchy: ["light", "led"]
   notes: >
     BLE motorcycle LED controller from XKGlow. Single custom GATT service
-    with 8 characteristics. Supports RGB color control, mono brightness,
+    with 7 characteristics (the 8th UUID in the app's attribute table is
+    the service itself). Supports RGB colour control, mono brightness,
     LED animation sequences, and multi-zone configuration. The controller
-    auto-discovers zone count and type (color vs mono) from device config
+    auto-discovers zone count and type (colour vs mono) from device config
     on connect.
+
+    FCC ID 2AIKCXK-CHROME (grantee XKGLOW INC, 2016); internal photos show
+    a potted PCB silkscreened "RGB Controller V1.0 XKGlow".
+
+    NO FIRMWARE UPDATES: the XKchrome (3rd gen) hardware has no
+    firmware-update capability at all — the vendor's own XKchrome-vs-XKmax
+    comparison attributes firmware updates only to the 5th-gen XKmax line,
+    and the APK contains no OTA code or firmware URLs. Firmware revision is
+    only exposed read-only via CONTROLLER_CONFIG byte 2.
 
     All UUIDs are in the vendor base 458A7133-xxxx-4E37-A4A4-5D8492586977
     with the xxxx suffix encoding the characteristic function.
@@ -30,7 +43,7 @@ device:
     ZONE INDEX: 0-based. Zone 1 = byte 0x00, Zone 2 = byte 0x01, etc.
     Zone count is discovered from CONTROLLER_CONFIG byte 1 on connect.
 
-    COLOR WRITE FORMAT: 6-byte payload: [0x00, zone, 0x04, R, G, B].
+    COLOUR WRITE FORMAT: 6-byte payload: [0x00, zone, 0x04, R, G, B].
     Each channel 0-255.
 
     MONO WRITE FORMAT: 6-byte payload: [0x00, zone, 0x04, B, B, B]
@@ -49,8 +62,16 @@ device:
       4. Read SETTING → triggers read of CONTROLLER_CONFIG
       5. Read CONTROLLER_CONFIG → device ready
 
-    SCAN FILTER: Advertised service UUID 458A7133-0000-4E37-A4A4-5D8492586977.
+    SCAN FILTER: Advertised service UUID 458a7133-0000-4e37-a4a4-5d8492586977.
     Device name from BLE advertisement.
+
+    PRODUCT LINE: XKchrome is the vendor's 3rd-gen controller line (XKalpha
+    4th gen retired; XKmax 5th gen is RGBW/addressable and firmware-updatable).
+    A single-color SKU (XK-CHROME-SC-KIT) and a single-zone XKchrome Mini
+    exist — consistent with controller_type != 1 (mono) and 1-zone configs.
+    OEM integrations: Polaris Slingshot LE models (2022-2024) ship factory
+    XKchrome interior lighting, and the controller appears in other
+    non-XKGlow-branded install manuals.
 
     CONFIDENCE: HIGH for all UUIDs and primary command formats. Animation
     protocol header byte confirmed; per-LED animation data format is not
@@ -58,14 +79,14 @@ device:
 
   identification:
     service_uuids:
-      - "458A7133-0000-4E37-A4A4-5D8492586977"
+      - "458a7133-0000-4e37-a4a4-5d8492586977"
 
   discovery:
     methods:
       - type: "ble_scan"
         ble:
           service_uuids:
-            - "458A7133-0000-4E37-A4A4-5D8492586977"
+            - "458a7133-0000-4e37-a4a4-5d8492586977"
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -84,14 +105,14 @@ device:
         verified: false
         description: >
           Scan for BLE advertisement with service UUID
-          458A7133-0000-4E37-A4A4-5D8492586977. Connect, discover services,
+          458a7133-0000-4e37-a4a4-5d8492586977. Connect, discover services,
           run chained initialization reads to detect zone count and type.
-          Write 6-byte color/mono commands to ZONE_COMMAND for lighting
+          Write 6-byte colour/mono commands to ZONE_COMMAND for lighting
           control. Write animation sequences for effects.
         ble:
           pairing_required: false
         steps:
-          - action: "Scan for BLE advertisements with service UUID 458A7133-0000-4E37-A4A4-5D8492586977."
+          - action: "Scan for BLE advertisements with service UUID 458a7133-0000-4e37-a4a4-5d8492586977."
             actor: "client"
             request:
               protocol: "ble_gatt"
@@ -117,6 +138,13 @@ device:
       issued_to_client: []
       notes: "BLE GATT. No auth or pairing. Anything in radio range can connect and command."
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
   - uuid: "458a7133-0000-4e37-a4a4-5d8492586977"
     name: "Controller Service"
@@ -130,33 +158,40 @@ services:
     characteristics:
       - uuid: "458a7133-0002-4e37-a4a4-5d8492586977"
         name: "Controller Name"
-        properties: ["read", "notify"]
+        properties: ["read", "notify", "write"]
         notes: >
           Human-readable controller name. UTF-8 string. Read triggers the
-          initialization chain: on receive, app reads ZONE_1_NAME.
+          initialization chain: on receive, app reads ZONE_1_NAME. Also
+          writable — the app's device-settings editor renames the controller through the
+          app's write chain.
 
       - uuid: "458a7133-0006-4e37-a4a4-5d8492586977"
         name: "Zone 1 Name"
-        properties: ["read", "notify"]
+        properties: ["read", "notify", "write"]
         notes: >
           Human-readable name for zone 1. UTF-8 string. On receive, app
-          reads ZONE_2_NAME (if multi-zone) or SETTING.
+          reads ZONE_2_NAME (if multi-zone) or SETTING. Also writable —
+          the app's device-settings editor renames zones (after a zone-1 rename, firmware
+          revisions with (fwRev & 0x0F) == 8 trigger a chained settings
+          write).
 
       - uuid: "458a7133-0007-4e37-a4a4-5d8492586977"
         name: "Zone 2 Name"
-        properties: ["read", "notify"]
+        properties: ["read", "notify", "write"]
         notes: >
           Human-readable name for zone 2. UTF-8 string. On receive, app
-          reads SETTING.
+          reads SETTING. Also writable — the app's device-settings editor renames zones.
 
       - uuid: "458a7133-0003-4e37-a4a4-5d8492586977"
         name: "Settings"
-        properties: ["read", "notify"]
+        properties: ["read", "notify", "write"]
         notes: >
           Controller settings. 2+ bytes.
           Byte 0: brake enabled (0=disabled, non-zero=enabled).
           Byte 1: auto-off enabled (0=disabled, non-zero=enabled).
-          On receive, app reads CONTROLLER_CONFIG.
+          On receive, app reads CONTROLLER_CONFIG. Also writable —
+          the app's device-settings editor writes settings as 7-byte frames containing a
+          0x2C byte.
         format:
           - offset: 0
             length: 1
@@ -172,15 +207,20 @@ services:
         properties: ["read", "notify"]
         notes: >
           Controller configuration. 3+ bytes.
-          Byte 0: controller type code (1=color/RGB, other=mono).
+          Byte 0: controller type code (1=colour/RGB, other=mono).
           Byte 1: total number of zones.
           Byte 2: firmware revision.
           On receive, app finalizes device setup and marks it ready.
+          Byte 2 gates app behavior: (fwRev & 0x0F) == 8 → chained settings
+          write after a zone-1 rename; (fwRev & 0x0F) == 9 → ramp-mode
+          writes to the Time characteristic (0005); fwRev ∈ {0x10, 0x11,
+          0x18} → smart-sensor pattern support.
         format:
           - offset: 0
             length: 1
             name: "controller_type"
             type: "uint8"
+            role: "identity"
           - offset: 1
             length: 1
             name: "total_zones"
@@ -189,25 +229,39 @@ services:
             length: 1
             name: "firmware_revision"
             type: "uint8"
+            role: "identity"
 
       - uuid: "458a7133-0009-4e37-a4a4-5d8492586977"
         name: "Zone Command"
         properties: ["write", "write_without_response"]
         notes: >
           Command write characteristic. All writes use WRITE_TYPE_NO_RESPONSE
-          (setWriteType(1)). Receives color, mono, animation, and stop commands.
+          (write without response). Receives colour, mono, animation, and stop commands.
+          The same 0009 transport also carries the app's music-sync streaming
+          (SendMusicMultiColor/SendMusicSingleColor payload managers),
+          smart-sensor pattern writes (SetSmartSensorPattern, gated on
+          CONTROLLER_CONFIG byte 2 in {0x10, 0x11, 0x18}), default-marker
+          pushes (SetDefaultMarkers) and find-my-vehicle flashes
+          (FindMyVehicle); their payload builders are proprietary and not
+          further decoded here.
         commands:
           set_rgb_color:
-            description: "Set solid RGB color for a zone."
-            verification: "confirmed"
-            value: [0x00, 0x00, 0x04, 0xFF, 0x00, 0x00]
+            description: >
+              Set solid RGB colour for a zone. `zone` is the 0-based zone
+              index (0x00 = zone 1) and defaults to zone 1, so a colour picker
+              bound to this command drives zone 1; a multi-zone install sends
+              one write per zone. A previous revision also carried a fixed
+              `value` (zone 1, pure red) beside this template; the two
+              envelopes contradicted each other and the fixed one won, which is
+              why the on/off commands below are separate fixed commands.
+            verification: "reported"
             template: [0x00, "{zone}", 0x04, "{red}", "{green}", "{blue}"]
             parameters:
-              color_order: "rgb"
               zone:
                 type: "uint8"
                 min: 0
                 max: 255
+                default: 0
               red:
                 type: "uint8"
                 min: 0
@@ -221,15 +275,39 @@ services:
                 min: 0
                 max: 255
 
+          turn_on_white:
+            description: >
+              Turn zone 1 on at full white: the colour write
+              [0x00, zone 0x00, 0x04, 0xFF, 0xFF, 0xFF]. The controller has no
+              separate power opcode in the traced app code — "on" is a colour
+              write and "off" is black — so this is the fixed form of
+              set_rgb_color that a light entity's turn_on role can send with no
+              user input. Zone 0x00 is zone 1, not a broadcast; the spec has
+              found no all-zones address.
+            verification: "reported"
+            value: [0x00, 0x00, 0x04, 0xFF, 0xFF, 0xFF]
+
+          turn_off_black:
+            description: >
+              Turn zone 1 off by writing black: [0x00, 0x00, 0x04, 0x00, 0x00,
+              0x00]. Hypothesis by construction — the colour write format is
+              reported from the app, but no dedicated off command was traced
+              and writing all-zero channels as "off" has not been confirmed on
+              hardware. On a mono zone the same frame via set_mono_brightness
+              with brightness 0 is the equivalent.
+            verification: "hypothesis"
+            value: [0x00, 0x00, 0x04, 0x00, 0x00, 0x00]
+
           set_mono_brightness:
-            description: "Set mono (single-channel) brightness for a zone. Writes the same value to all three color positions."
-            verification: "confirmed"
+            description: "Set mono (single-channel) brightness for a zone. Writes the same value to all three colour positions."
+            verification: "reported"
             template: [0x00, "{zone}", 0x04, "{brightness}", "{brightness}", "{brightness}"]
             parameters:
               zone:
                 type: "uint8"
                 min: 0
                 max: 255
+                default: 0
               brightness:
                 type: "uint8"
                 min: 0
@@ -237,17 +315,18 @@ services:
 
           stop_animation:
             description: "Stop animation on a zone."
-            verification: "confirmed"
+            verification: "reported"
             template: [0x00, "{zone}", 0x05, 0x00]
             parameters:
               zone:
                 type: "uint8"
                 min: 0
                 max: 255
+                default: 0
 
           set_default_brightness:
-            description: "Set default brightness configuration (10-byte system command). Observed in setBrightnessDefault: writes [0x00, 0x03, 0x06, 0x06, 0x81, 0x9E, 0x06, 0x00, 0xFF, 0x00]."
-            verification: "confirmed"
+            description: "Set default brightness configuration (10-byte system command). Observed in the app's default-brightness writer: writes [0x00, 0x03, 0x06, 0x06, 0x81, 0x9E, 0x06, 0x00, 0xFF, 0x00]."
+            verification: "reported"
             value: [0x00, 0x03, 0x06, 0x06, 0x81, 0x9E, 0x06, 0x00, 0xFF, 0x00]
 
           write_animation:
@@ -259,7 +338,7 @@ services:
               
               The data stream begins with a 3-byte prefix: [zone, 0x05, 0xFF].
               The remaining bytes are the animation LED data.
-            verification: "confirmed"
+            verification: "reported"
             template: ["{header}", "{chunk_data}"]
             parameters:
               header:
@@ -268,22 +347,39 @@ services:
                 max: 255
               chunk_data:
                 type: "bytes"
+                max_length: 19
 
       - uuid: "458a7133-0005-4e37-a4a4-5d8492586977"
         name: "Time Characteristic"
-        properties: ["read", "write"]
+        properties: ["write"]
         notes: >
-          Time characteristic. Written to and read from by the app.
-          Exact format not fully decoded; likely sets the controller's
-          internal clock for scheduled operation.
+          TIME_CHARACTERISTIC in the app. Its only observed use is 4-byte
+          ramp-mode control: after a settings write, when
+          (firmware_revision & 0x0F) == 9 the app writes
+          [0x54, 0x03, 0x00, 0x00] (ramp on) or [0x00, 0x00, 0x00, 0x00]
+          (ramp off). A clock-sync use may exist elsewhere but nothing in
+          the app code supports the earlier "internal clock" guess, and a read
+          property is unverifiable from app code (0005 is not in the
+          chained read sequence).
 
 entities:
   - platform: "light"
     name: "XKChrome Motorcycle LEDs"
     features: ["brightness", "color", "effect"]
-    state_characteristic: "458a7133-0001-4e37-a4a4-5d8492586977"
+    notes: >
+      Power and RGB readback are undocumented. CONTROLLER_CONFIG reports
+      controller type, zone count and firmware, not the current light state;
+      do not use it as a state characteristic.
     commands:
-      turn_on: "set_rgb_color"
+      turn_on: "turn_on_white"
+      turn_off: "turn_off_black"
       set_color: "set_rgb_color"
       set_brightness: "set_mono_brightness"
       set_effect: "write_animation"
+
+helpful_urls:
+  - title: "XKGlow XKchrome kit installation instructions (PDF)"
+    url: "https://images.carid.com/xkglow/products/pdf/xk-chrome-kit-2-installation-instructions.pdf"
+    kind: "manual"
+    description: >
+      Vendor installation instructions, retailer-hosted, covering the controller this spec's BLE protocol drives.

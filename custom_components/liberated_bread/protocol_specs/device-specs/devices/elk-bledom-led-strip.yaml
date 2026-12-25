@@ -6,7 +6,11 @@ device:
   name: "ELK-BLEDOM BLE LED Strip Controller"
   manufacturer: "Unbranded / various OEMs (Zhiling/DuoCo etc.)"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "light"
+  category_hierarchy: ["light", "led"]
   notes: >
     Generic BLE LED strip controllers sold under dozens of brand names:
     JACKYLED, auraLED, HueLite, MELK, LEDBLE, ELK-BULB, ELK-LAMPL, and
@@ -17,33 +21,68 @@ device:
     PROTOCOL: fixed 9-byte packets with envelope [0x7E, seq, cmd, p1, p2,
     p3, p4, flag, 0xEF]. Byte 2 is a per-command sequence number (0x00
     works; app uses unique values). Byte 8 is typically 0x00 or 0x10 but
-    does not affect functionality. No bonding, no auth, no response from
-    device — write-only protocol.
+    does not affect functionality. No bonding, no auth. NOT write-only:
+    devices send 9-byte 7E…EF state notifications on characteristic
+    0xFFF4 (power state 0x23/0xF0/0x01 = on, 0x24/0x00 = off, plus RGB
+    and brightness), and a state query command exists
+    (7e 00 01 fa 00 00 00 00 ef).
 
     Commands are grouped: command byte 3 identifies the operation category,
     byte 4 the sub-command. The app distinguishes "data" vs "control"
     messages but they use the same packet format.
 
-    DISCOVERY: service UUID 0xFFF0 is the reliable signal. Advertised names
+    DISCOVERY: match an advertised-name prefix; service 0xFFF0 is shared
+    with unrelated products and is not an identity signal. Advertised names
     vary widely: "ELK-BLEDOM", "MELK", "LEDBLE", "ELK-BULB", "ELK-LAMPL".
     No pairing required — any central in range can connect and write.
+
+    UUID FAMILIES: the 0xFFF0/0xFFF3/0xFFF4 set does not cover every
+    advertised name. LEDBLE, JACKYLED, "LED-" and XROCKER variants use
+    write 0xFFE1 / notify 0xFFE2; DMRRBA-007 uses the Nordic UART service
+    (write 0x6E400002, notify 0x6E400003).
+
+    OPT7 BRAND VARIANT: OPT7 (motorcycle/automotive accent lighting) ships
+    the same protocol; its Android app is a rebrand of the common "LED lamp"
+    OEM app. Its name matcher accepts additional advertised names:
+    prefixes DCS-O, ELZ-O, CS-FanLED, MHRS-QA and "LED LIGHT STRIP",
+    substring matches "OB", "OE" and "E2P", plus WCT-family names built from
+    name constants (ELK-BTCWCT*/ELK-BLEDWCT* and brand+suffix
+    compositions such as "OPT7" + "-BLED"/"-BLEDWCT").
+
+    SECOND CONTROL PATH — connectionless broadcast: besides the GATT
+    connection, the app can control devices purely over BLE advertising —
+    the PHONE itself advertises command frames
+    (its broadcast builders assemble AdvertiseData and call
+    startAdvertising, managed by a broadcast manager). The
+    UUID 90b1f4d2-6c0e-43d6-ba91-a8bbbc9375aa seen in this app is NOT a
+    GATT UUID: it is the fixed address/addressId the app assigns the
+    broadcast pseudo-device in its internal device database.
 
     CONFIDENCE: HIGH for service UUID, characteristic UUID, packet format,
     color/brightness/color-temperature commands — sourced from
     github.com/FergusInLondon/ELK-BLEDOM, a clean-room RE from the Android
-    APK. Commands beyond the visual ones (timing, mic streaming) are
-    documented but less tested.
+    APK. State readback (0xFFF4), the MELK/MODELX login handshake, the
+    alternate UUID families and the scheduler/time-sync/mic commands are
+    sourced from github.com/dave-code-ruiz/elkbledom (actively maintained
+    HACS component). Commands beyond the visual ones (timing, mic
+    streaming) are documented but less tested.
 
   identification:
-    service_uuids:
-      - "0000fff0-0000-1000-8000-00805f9b34fb"
-
+    local_name_prefixes: ["ELK", "MELK", "LEDBLE", "JACKYLED", "OPT7"]
+    notes: >
+      Match a documented name prefix, then confirm the characteristic
+      layout. The shared FFF0 service is not an identity signal.
   discovery:
     methods:
       - type: "ble_scan"
         ble:
-          service_uuids:
-            - "0000fff0-0000-1000-8000-00805f9b34fb"
+          local_name:
+            match: "prefix"
+            values: ["ELK", "MELK", "LEDBLE", "JACKYLED", "OPT7"]
+        notes: >
+          Match one of the documented name prefixes, then confirm the
+          FFF3/FFF4 or alternate characteristic layout after connecting.
+          Do not use the shared FFF0 service as an identity signal.
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -54,13 +93,17 @@ device:
     confidence: "high"
     notes: >
       No provisioning. Device advertises when powered. No bonding or
-      pairing required — write-only protocol with no authentication.
+      pairing required and no authentication. Not write-only: state
+      notifications arrive on 0xFFF4 — subscribe to it for feedback.
     methods:
       - type: "ble_direct"
-        verified: true
+        verified: false
         description: >
-          Scan for 0xFFF0 service UUID, connect, and write 9-byte packets
-          to characteristic 0xFFF3. No initialization sequence required.
+          Scan for a documented name prefix, connect, and write 9-byte packets
+          to characteristic 0xFFF3. Classic devices need no initialization
+          sequence; newer MELK-*/MODELX firmware disconnects unless a login
+          handshake (7e 07 83, then 7e 04 04, about 1 s apart) is written
+          immediately after connect.
         ble:
           pairing_required: false
         steps:
@@ -95,6 +138,13 @@ device:
       issued_to_client: []
       notes: "No auth. Physical proximity is the only access control."
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
   variants:
     - model: "ELK-BLEDOM"
       identification:
@@ -114,14 +164,24 @@ device:
     - model: "JACKYLED"
       identification:
         local_name_prefix: "JACKYLED"
+    - model: "OPT7"
+      identification:
+        local_name_prefix: "OPT7"
+      notes: >
+        OPT7 brand variant (app com.opt7.glow). Its matcher also accepts
+        the advertised-name patterns listed in device.notes (DCS-O, ELZ-O,
+        CS-FanLED, MHRS-QA, "LED LIGHT STRIP", and names containing "OB",
+        "OE" or "E2P", plus WCT-family names). Supports the connectionless
+        advertising-broadcast control path described in device.notes.
 
 services:
   - uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
     name: "ELK-BLEDOM Service"
     notes: >
-      Single service with one write characteristic. Write-only — the
-      device sends no responses. All packets use the 9-byte format:
-      [0x7E] [seq] [cmd] [p1] [p2] [p3] [p4] [flag] [0xEF].
+      Single service with a write characteristic (0xFFF3) and a notify
+      characteristic (0xFFF4) that carries state responses. All packets
+      use the 9-byte format: [0x7E] [seq] [cmd] [p1] [p2] [p3] [p4]
+      [flag] [0xEF].
 
       Byte 2 (sequence) can be 0x00 for basic operation. Byte 8 (flag)
       is typically 0x00 or 0x10 — both work identically.
@@ -130,9 +190,9 @@ services:
         name: "Write"
         properties: ["write"]
         notes: >
-          Write-only characteristic for all commands. No framing declared
-          because each 9-byte write is a complete packet. No responses are
-          sent by the device.
+          Write characteristic for all commands. No framing declared
+          because each 9-byte write is a complete packet. State responses
+          and notifications arrive on 0xFFF4.
         commands:
           set_rgb_color:
             description: >
@@ -147,11 +207,12 @@ services:
               flag: { type: "uint8", default: 0x00 }
           set_brightness:
             description: >
-              Set brightness. Command 0x01. Brightness 0-255, light_mode 0-255.
+              Set brightness. Command 0x01. Brightness 0-100 (0x64) at the
+              app level; light_mode 0-255.
             template: [0x7E, "{seq}", 0x01, "{brightness}", "{light_mode}", 0x00, 0x00, "{flag}", 0xEF]
             parameters:
               seq: { type: "uint8", default: 0x00 }
-              brightness: { type: "uint8", min: 0, max: 255 }
+              brightness: { type: "uint8", min: 0, max: 100 }
               light_mode: { type: "uint8", default: 0xFF }
               flag: { type: "uint8", default: 0x00 }
           set_color_temperature:
@@ -181,21 +242,129 @@ services:
             parameters:
               seq: { type: "uint8", default: 0x00 }
               cmd: { type: "uint8" }
-              state: { type: "uint8", values: { "0": "off", "1": "on" } }
+              state: { type: "uint8", min: 0, max: 1, labels: ["off", "on"] }
               flag: { type: "uint8", default: 0x00 }
+          turn_on:
+            description: >
+              Power on, as the constant frame the dave-code-ruiz/elkbledom
+              HACS integration writes (see helpful_urls): command 0x04 with
+              payload F0 00 01. Unlike set_light_on_off this needs no
+              app-version-dependent command byte, so it is directly bindable.
+            verification: "reported"
+            value: [0x7E, 0x00, 0x04, 0xF0, 0x00, 0x01, 0xFF, 0x00, 0xEF]
+          turn_off:
+            description: >
+              Power off, as the constant frame the dave-code-ruiz/elkbledom
+              HACS integration writes (see helpful_urls): command 0x04 with
+              payload 00 00 00. Counterpart of turn_on.
+            verification: "reported"
+            value: [0x7E, 0x00, 0x04, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xEF]
           set_mode:
             description: >
-              Set effect mode. Index 0-255 per app mode list
-              (strobe, fade, etc.).
-            template: [0x7E, "{seq}", "{cmd}", "{mode}", 0xFF, 0xFF, 0xFF, "{flag}", 0xEF]
+              Set an effect from the app macro table. Mode IDs 0x80-0x9C;
+              command 0x03 and sub-command 0x03 are fixed. Example: mode
+              0x80 emits 7e 00 03 80 03 ff ff 00 ef.
+            verification: "reported"
+            template: [0x7E, "{seq}", 0x03, "{mode}", 0x03, 0xFF, 0xFF, "{flag}", 0xEF]
             parameters:
               seq: { type: "uint8", default: 0x00 }
-              cmd: { type: "uint8" }
-              mode: { type: "uint8", min: 0, max: 255 }
+              mode: { type: "uint8", min: 128, max: 156 }
               flag: { type: "uint8", default: 0x00 }
+          get_state:
+            description: >
+              Query device state (command 0x01, sub-command 0xFA). The
+              9-byte state response arrives as a notification on 0xFFF4.
+            value: [0x7E, 0x00, 0x01, 0xFA, 0x00, 0x00, 0x00, 0x00, 0xEF]
+          set_effect_speed:
+            description: "Set effect speed. Command 0x02, speed in byte 3."
+            template: [0x7E, "{seq}", 0x02, "{speed}", 0x00, 0x00, 0x00, "{flag}", 0xEF]
+            parameters:
+              seq: { type: "uint8", default: 0x00 }
+              speed: { type: "uint8", min: 0, max: 255 }
+              flag: { type: "uint8", default: 0x00 }
+          set_scheduler:
+            description: >
+              Scheduler on/off. Command 0x82: hours, minutes, then 0x00,
+              0x00 = schedule on / 0x01 = schedule off, and a days bitmask
+              (add 0x80 when the schedule is enabled).
+            template: [0x7E, "{seq}", 0x82, "{hours}", "{minutes}", 0x00, "{on_off}", "{days}", 0xEF]
+            parameters:
+              seq: { type: "uint8", default: 0x00 }
+              hours: { type: "uint8", min: 0, max: 23 }
+              minutes: { type: "uint8", min: 0, max: 59 }
+              on_off: { type: "uint8", min: 0, max: 1, labels: ["schedule on", "schedule off"] }
+              days: { type: "uint8" }
+          sync_time:
+            description: >
+              Sync the device clock. Command 0x83: hours, minutes, seconds,
+              ISO day-of-week (1-7).
+            template: [0x7E, "{seq}", 0x83, "{hours}", "{minutes}", "{seconds}", "{day_of_week}", 0x00, 0xEF]
+            parameters:
+              seq: { type: "uint8", default: 0x00 }
+              hours: { type: "uint8", min: 0, max: 23 }
+              minutes: { type: "uint8", min: 0, max: 59 }
+              seconds: { type: "uint8", min: 0, max: 59 }
+              day_of_week: { type: "uint8", min: 1, max: 7 }
+          set_mic_effect:
+            description: >
+              Microphone effect mode 0x80-0x87. Fixed nine-byte form with no
+              independent sequence byte: 7e 05 03 <effect> 04 ff ff <flag> ef.
+              Example: effect 0x80 emits 7e 05 03 80 04 ff ff 00 ef.
+            verification: "reported"
+            template: [0x7E, 0x05, 0x03, "{effect}", 0x04, 0xFF, 0xFF, "{flag}", 0xEF]
+            parameters:
+              effect: { type: "uint8", min: 128, max: 135 }
+              flag: { type: "uint8", default: 0x00 }
+          set_mic_sensitivity:
+            description: "Microphone sensitivity 0-100 (command 0x04, sub-command 0x06)."
+            template: [0x7E, "{seq}", 0x04, 0x06, "{sensitivity}", 0xFF, 0xFF, 0xFF, "{flag}", 0xEF]
+            parameters:
+              seq: { type: "uint8", default: 0x00 }
+              sensitivity: { type: "uint8", min: 0, max: 100 }
+              flag: { type: "uint8", default: 0x00 }
+          set_mic_on_off:
+            description: "External microphone on/off (command 0x04, sub-command 0x07). On = 0x01, off = 0x00."
+            template: [0x7E, "{seq}", 0x04, 0x07, "{state}", 0xFF, 0xFF, 0xFF, "{flag}", 0xEF]
+            parameters:
+              seq: { type: "uint8", default: 0x00 }
+              state: { type: "uint8", min: 0, max: 1, labels: ["off", "on"] }
+              flag: { type: "uint8", default: 0x00 }
+
+      - uuid: "0000fff4-0000-1000-8000-00805f9b34fb"
+        name: "Notify"
+        properties: ["notify"]
+        notes: >
+          State notifications. The device pushes 9-byte 7E…EF packets
+          here — power state (0x23/0xF0/0x01 = on, 0x24/0x00 = off),
+          RGB values and brightness — including the response to the
+          0xFA state query. Subscribe to it for state readback.
 
 entities:
   - platform: "light"
     name: "LED Strip"
     features: ["brightness", "color", "color_temperature", "effect"]
-    state_characteristic: "0000fff3-0000-1000-8000-00805f9b34fb"
+    state_characteristic: "0000fff4-0000-1000-8000-00805f9b34fb"
+    commands:
+      turn_on: "turn_on"
+      turn_off: "turn_off"
+      set_brightness: "set_brightness"
+      set_color: "set_rgb_color"
+      set_effect: "set_mode"
+    notes: >
+      Effect selection uses the source-derived 0x80-0x9C macro IDs, not a
+      zero-based position in a UI list.
+
+helpful_urls:
+  - title: "dave-code-ruiz/elkbledom (HACS)"
+    url: "https://github.com/dave-code-ruiz/elkbledom"
+    description: "Home Assistant (HACS) custom component controlling ELK-BLEDOM/MELK/LEDBLE strips over BLE; a production consumer of the command set documented here."
+  - title: "Controlling an ELK-BLEDOM strip: protocol write-up"
+    url: "https://linuxthings.co.uk/blog/control-an-elk-bledom-bluetooth-led-strip"
+    kind: "vendor_support"
+    description: >
+      There is no vendor and no manual for this hardware — it is an unbranded ODM controller. This write-up is the closest thing to documentation, and it records the plug/unplug-four-times reset.
+  - title: "TheSylex/ELK-BLEDOM-bluetooth-led-strip-controller"
+    url: "https://github.com/TheSylex/ELK-BLEDOM-bluetooth-led-strip-controller"
+    kind: "implementation"
+    description: >
+      Working controller for the same hardware, useful as an executable reference where prose runs out.

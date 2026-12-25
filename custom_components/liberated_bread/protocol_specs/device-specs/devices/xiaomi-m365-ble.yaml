@@ -1,0 +1,278 @@
+# Xiaomi M365 / Ninebot-family E-Scooter (BLE) — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; clean-room — derived facts only):
+#   - CamiAlfa/M365-BLE-PROTOCOL (protocolo + m365_register_map.h).
+#   - Informatic/py9b (link/ble.py, transport/xiaomi.py).
+#   - Zimperium advisory (unauthenticated BLE commands).
+
+device:
+  name: "Xiaomi Mijia M365 E-Scooter (BLE)"
+  manufacturer: "Xiaomi (Ninebot-built ESC/BMS)"
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The Nordic-UART UUIDs, the
+      55 AA frame + XOR checksum, and the register map are cross-confirmed by
+      CamiAlfa/M365-BLE-PROTOCOL and Informatic/py9b; the unauthenticated-command
+      issue is from the Zimperium advisory.
+  protocol: "ble"
+  category: "vehicle"
+  notes: >
+    The Xiaomi M365 (and the ESC/BMS shared with Ninebot-built variants) is the
+    most reverse-engineered e-scooter. Its BLE module is a stock Nordic UART port
+    that bridges to a half-duplex one-wire UART bus (115200 8N1) shared by the
+    BLE module, ESC and BMS: a client tunnels a register read/write protocol over
+    the NUS characteristics. Fully local, no cloud.
+
+    GATT: Nordic UART service 6e400001-b5a3-f393-e0a9-e50e24dcca9e; write/RX
+    6e400002-...; notify/TX 6e400003-.... Advertised name "MIscooterXXXX".
+
+    FRAME: 55 AA | L | D | T | c | payload(LSB-first) | ck0 ck1, where L = payload
+    length + 2. Checksum = (sum of bytes from L through payload) XOR 0xFFFF; ck0
+    low byte, ck1 high byte. Direction/address byte D: 0x20 master->ESC, 0x23
+    ESC->master, 0x22 master->battery, 0x25 battery->master. Command T: 0x01 read,
+    0x03 write.
+
+    KEY ESC REGISTERS: 0x10 serial (14-byte string), 0x17 PIN (6 bytes), 0x1A
+    firmware (BCD, 0x0133 = v1.3.3), 0x7B KERS/regen level (0/1/2), 0x7C cruise
+    on/off, 0x7D taillight, 0xB0 error codes, 0xB4 battery %, 0xB5 speed (m/h),
+    0xB7 total km (4 bytes), 0xB9 trip km x100. BATTERY/BMS (via D=0x22): 0x31
+    remaining mAh, 0x32 %, 0x33 current (Ax100, negative=charging), 0x34 voltage
+    (Vx10), 0x35 cell temp (+20C offset), 0x40-0x49 per-cell mV.
+
+    ENCRYPTED VARIANT: header 55 AB (vs 55 AA plaintext); payload XOR-masked with
+    a simple key stream (no AES/ECDH in the reference library).
+
+    SAFETY: see the security_advisory (commands are unauthenticated over BLE)
+    and the safety_advisory (what a write does to a moving scooter).
+
+  openness:
+    status: "undocumented"
+    reverse_engineered: true
+    source_code: "https://github.com/Informatic/py9b"
+    upstream_docs:
+      - url: "https://github.com/CamiAlfa/M365-BLE-PROTOCOL"
+        title: "CamiAlfa/M365-BLE-PROTOCOL"
+        covers: "The 55 AA frame, XOR checksum, address/command bytes and the ESC/BMS register map."
+    notes: >
+      No vendor documentation; the protocol is fully reverse-engineered and
+      cross-confirmed by multiple independent projects (py9b, CamiAlfa, ESP32
+      ports).
+
+  security_advisory:
+    severity: "vulnerable"
+    summary: >
+      The app password is validated only in-app; all scooter commands execute
+      over BLE without authentication, so anyone in BLE range can lock, brake,
+      accelerate, or flash firmware.
+    detail: >
+      Zimperium showed that the anti-theft lock, cruise, acceleration/braking and
+      even a malicious firmware flash execute over BLE with no on-wire
+      authentication — the password gate is app-side only. There is no user fix;
+      keeping the official app connected is the only mitigation noted.
+    advisory_url: "https://www.zimperium.com/blog/dont-give-me-a-brake-xiaomi-scooter-hack-enables-dangerous-accelerations-and-stops-for-unsuspecting-riders/"
+
+  safety_advisory:
+    severity: "warning"
+    summary: >-
+      This is a vehicle. A register write that changes how the scooter
+      drives, brakes or locks, sent while someone is riding, can throw the
+      rider.
+    detail: >-
+      The security_advisory covers who can send commands; this covers what
+      they do. Cruise, KERS/regen level, lock and taillight are ESC register
+      writes that take effect immediately, including mid-ride, and Zimperium
+      demonstrated sudden braking and acceleration over BLE. The one write
+      this spec declares, cruise_on, is marked advanced. Send setting writes
+      only with the scooter stationary and nobody on it. Turning the
+      taillight off at night takes it off for the rider too. This spec is
+      not affiliated with Xiaomi or Ninebot, whose own instructions govern
+      how the vehicle is used.
+    acknowledge_required: true
+  identification:
+    local_name_prefix: "MIscooter"
+    notes: >
+      The MIscooter name is only a candidate. Nordic UART is shared with the
+      Ninebot Z and many unrelated peripherals and is deliberately not a scan
+      matcher. Manual model selection and a read-only 55 AA register reply are
+      required before any setting write.
+
+  discovery:
+    methods:
+      - type: "ble_scan"
+        ble:
+          local_name:
+            match: "prefix"
+            value: "MIscooter"
+        notes: >
+          Name only; do not activate on NUS. Manually confirm the exact M365
+          model before any GATT write, then validate the 55 AA register reply
+          before any setting write.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "high"
+    notes: >
+      No PIN is required to talk to the plaintext bus (the PIN lives at ESC
+      register 0x17 and can be read/rewritten). NUS is not identity. Manually
+      select the exact M365 before any GATT write, then use a read-only 55 AA
+      register request and validate its reply before any setting write.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          Manually select the exact M365 model. Connect, subscribe to
+          6e400003-b5a3-f393-e0a9-e50e24dcca9e and use a read-only 55 AA
+          register request to confirm the protocol before any other write.
+          Never select this spec from NUS alone.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Manually select the exact Xiaomi M365 model; do not rely on NUS or the Ninebot Z name."
+            actor: "user"
+          - action: "Connect and subscribe to the TX characteristic (6e400003-b5a3-f393-e0a9-e50e24dcca9e), without writing yet."
+            actor: "client"
+          - action: "After manual model confirmation, write only a 55 AA read of register 0xB4 to 6e400002-b5a3-f393-e0a9-e50e24dcca9e and validate the ESC reply before any setting write."
+            actor: "client"
+            expect: "A valid 55 AA ESC status reply with direction 0x23 and the expected register layout; stop on a 5A A5/Z or other reply."
+    factory_reset:
+      applicable: true
+      confidence: medium
+      effect: >
+        Clears the scooter's Bluetooth pairing state along with other stored
+        settings, after which it accepts a fresh connection from any client.
+        The register-level configuration this spec documents — including the
+        PIN at ESC register 0x17 — is stored on the controller and is what the
+        reset returns to defaults.
+      description: >
+        A three-input gesture on hardware that has no reset button: power,
+        throttle and brake together for more than three seconds from the off
+        state, confirmed by a short run of beeps.
+
+        Two lesser routes exist and are worth knowing because they are less
+        destructive. The vendor app carries an unpair/remove-device action, and
+        some app versions expose a Bluetooth-clear action directly. And when
+        the symptom is simply that a phone will not reconnect, the fix is
+        usually on the phone: forget the scooter in the OS Bluetooth settings
+        and scan again.
+      procedures:
+        - name: "Power, throttle and brake held together from off"
+          verified: false
+          basis: >
+            Community reset documentation for the M365 and M365 Pro. Not
+            performed here; the scooter's own manual documents the power
+            button but not this combination.
+          hold_seconds: 3
+          power_state: "off"
+          glyph: "generic/press-two-buttons.svg"
+          indicator: "A few short beeps from the scooter."
+          steps:
+            - action: "Hold the power key until the display goes dark."
+              actor: "user"
+            - action: "Press and hold the power button, the throttle and the brake lever together for more than three seconds."
+              actor: "user"
+              expect: "A few short beeps; Bluetooth and other settings are reset."
+        - name: "Unpair from the vendor app"
+          verified: false
+          basis: "The vendor app's own device menu, as documented by community guides."
+          power_state: "on"
+          glyph: "generic/on-screen-menu.svg"
+          steps:
+            - action: "In the vendor app, open the scooter's settings and choose unpair or remove device."
+              actor: "user"
+            - action: "Forget the scooter in the phone's own Bluetooth settings as well."
+              actor: "user"
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "No network membership; a new BLE client connects independently."
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device:
+        - "6-byte PIN (register 0x17)"
+        - "ESC/BMS configuration registers"
+      issued_to_client: []
+      notes: >
+        The PIN gates the official app only, not the BLE bus (see the
+        security_advisory). There is no Wi-Fi.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    notes: >
+      The BLE module is a stock Nordic UART port onto the scooter's internal
+      UART bus, and it bridges without authenticating anything. The scooter's
+      own PIN is not a pairing secret at all — it lives at ESC register 0x17
+      and can be read and rewritten over the same open bus, which is the
+      security finding rather than an obstacle to one.
+    enter_pairing_mode:
+      required: false
+services:
+  - uuid: "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    name: "Nordic UART serial bridge"
+    notes: >
+      Tunnels the 55 AA register protocol. Write commands to 6e400002, read
+      notifications on 6e400003. Frame: 55 AA L D T c payload ck0 ck1.
+    characteristics:
+      - uuid: "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+        name: "RX (write)"
+        properties: ["write_without_response"]
+        notes: "55 AA-framed register read (T=0x01) / write (T=0x03) commands."
+        commands:
+          read_battery_percent:
+            description: "Read the 32-byte ESC status block starting at register 0xB0 (battery % is at offset 4 within the reply = register 0xB4). Frame: 55 aa 03 20 01 b0 20 0b ff."
+            encoding: "bytes"
+            verification: "reported"
+            value: [0x55, 0xAA, 0x03, 0x20, 0x01, 0xB0, 0x20, 0x0B, 0xFF]
+          read_serial:
+            description: "Read ESC register 0x10 (14-byte serial). Frame: 55 aa 03 20 01 10 0e bd ff."
+            encoding: "bytes"
+            verification: "reported"
+            value: [0x55, 0xAA, 0x03, 0x20, 0x01, 0x10, 0x0E, 0xBD, 0xFF]
+          cruise_on:
+            description: "Enable cruise control (write register 0x7C = 1). Frame: 55 aa 04 20 03 7c 01 00 5b ff."
+            encoding: "bytes"
+            verification: "reported"
+            value: [0x55, 0xAA, 0x04, 0x20, 0x03, 0x7C, 0x01, 0x00, 0x5B, 0xFF]
+            advanced: true
+            advanced_reason: "Changes how the scooter rides: it writes an ESC register that takes effect immediately, mid-ride included, and the bus does not authenticate it. Send only with the scooter stationary and nobody on it."
+      - uuid: "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+        name: "TX (notify)"
+        properties: ["notify"]
+        notes: "55 AA-framed replies (D=0x23 from ESC, 0x25 from battery)."
+
+entities:
+  - platform: "sensor"
+    name: "Battery"
+    device_class: "battery"
+    unit: "%"
+    notes: "ESC register 0xB4."
+  - platform: "sensor"
+    name: "Speed"
+    unit: "km/h"
+    notes: "ESC register 0xB5 (raw is m/h)."
+
+helpful_urls:
+  - title: "CamiAlfa/M365-BLE-PROTOCOL"
+    url: "https://github.com/CamiAlfa/M365-BLE-PROTOCOL"
+    description: "The 55 AA frame, XOR checksum, address/command bytes, and the full ESC/BMS register map."
+  - title: "Informatic/py9b"
+    url: "https://github.com/Informatic/py9b"
+    description: "Python library: BLE link, Xiaomi + Ninebot transports, ready-made read/unlock/passwd tools."
+  - title: "Zimperium — Xiaomi scooter BLE advisory"
+    url: "https://www.zimperium.com/blog/dont-give-me-a-brake-xiaomi-scooter-hack-enables-dangerous-accelerations-and-stops-for-unsuspecting-riders/"
+    description: "The unauthenticated-BLE-command issue recorded in the security_advisory."
+  - title: "Xiaomi Mi Electric Scooter M365 user manual"
+    url: "https://www.manualslib.com/manual/1690418/Xiaomi-Mi-Electric-Scooter-M365.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the M365. It documents the power button but not the three-input reset combination this spec records from community sources.

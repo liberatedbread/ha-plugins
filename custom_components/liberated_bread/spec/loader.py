@@ -30,6 +30,19 @@ _UNSUPPORTED_PROTOCOLS = frozenset({"uart", "can", "obd2"})
 # Cached HA overrides, populated on first load.
 _OVERRIDES: dict | None = None
 
+SPEC_ALIASES = {
+    "openScale-documented BLE Body Scales (Beurer/Sanitas, Medisana BS444, Trisa)": (
+        "openScale-documented BLE Body Scales "
+        "(Beurer/Sanitas, Medisana BS430/BS440/BS444, Trisa)"
+    ),
+    "BLE Fingertip Pulse Oximeter (SP001 / BerryMed)": (
+        'BLE Fingertip Pulse Oximeter (SP001 / "F7")'
+    ),
+    "SP107E/SP110E LED Controller": (
+        "LEDs2RAVE4 / Lunchbox Dream LED (SP107E/SP110E/SPOTLED)"
+    ),
+}
+
 
 class UniqueKeyLoader(yaml.SafeLoader):
     """YAML loader that rejects duplicate mapping keys."""
@@ -121,6 +134,22 @@ def load_specs(spec_dir: Path = SPEC_DIR) -> dict[str, DeviceSpec]:
     return specs
 
 
+def resolve_spec(specs: dict[str, DeviceSpec], name: str | None) -> DeviceSpec | None:
+    """Resolve a current or historical spec name without duplicating loader entries."""
+    if name is None:
+        return None
+    spec = specs.get(name)
+    if spec is not None:
+        return spec
+    canonical_name = SPEC_ALIASES.get(name)
+    if canonical_name is None:
+        return None
+    spec = specs.get(canonical_name)
+    if spec is not None:
+        _LOGGER.info("Resolved historical spec name %s to %s", name, canonical_name)
+    return spec
+
+
 def _read_protocol(path: Path) -> str | None:
     """Extract the ``device.protocol`` value from a YAML file without full parse."""
     try:
@@ -181,6 +210,38 @@ def _apply_overrides(specs: dict[str, DeviceSpec]) -> None:
         spec = specs.get(device_name)
         if spec is None:
             continue
+
+        if device_overrides.get("hazardous_commands"):
+            spec.extensions["hazardous_commands"] = list(
+                device_overrides["hazardous_commands"]
+            )
+        if device_overrides.get("read_preconditions"):
+            spec.extensions["read_preconditions"] = dict(
+                device_overrides["read_preconditions"]
+            )
+
+        for key in ("gatt_poll", "gatt_subscribe", "write_fallback"):
+            if key in device_overrides:
+                spec.extensions[key] = device_overrides[key]
+
+        entity_overrides = device_overrides.get("entities") or {}
+        for entity in spec.entities:
+            changes = entity_overrides.get(entity.name)
+            if not isinstance(changes, dict):
+                continue
+            for key, value in changes.items():
+                if key == "commands":
+                    entity.commands = dict(value)
+                    entity.command_values = {}
+                elif key in {
+                    "platform",
+                    "state_characteristic",
+                    "state_mapping",
+                    "state_field",
+                }:
+                    setattr(entity, key, value)
+                else:
+                    entity.extensions[key] = value
 
         # --- Normalize variants from spec extensions into device.variants ---
         if device_overrides.get("normalize_variants_from_extensions"):

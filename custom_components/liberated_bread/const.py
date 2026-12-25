@@ -18,6 +18,7 @@ except ModuleNotFoundError:  # pragma: no cover - standalone import outside HA.
         FAN = "fan"
         NUMBER = "number"
         SELECT = "select"
+        BUTTON = "button"
 
 DOMAIN = "liberated_bread"
 
@@ -49,6 +50,7 @@ PLATFORMS: list[Platform] = [
     Platform.FAN,
     Platform.NUMBER,
     Platform.SELECT,
+    Platform.BUTTON,
 ]
 
 SERVICE_UUID_KEY = "service_uuid"

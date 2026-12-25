@@ -47,6 +47,19 @@ async def test_switch_entity_turn_on_off_dispatches(device_spec, ble_manager, ha
     assert entity.is_on is False
 
 
+@pytest.mark.asyncio
+async def test_switch_press_fallback_dispatches(device_spec, ble_manager, hass) -> None:
+    entity_def = EntityDef(platform="switch", name="Bot Press", commands={"press": "bot_press"})
+    entity = LiberatedBreadSwitchEntity("AA:BB", "Device", device_spec, entity_def, ble_manager)
+    _bind_entity(entity, hass)
+
+    await entity.async_turn_on()
+    await entity.async_turn_off()
+
+    assert ble_manager.write_command.await_count == 2
+    assert all(call.args[3] == "bot_press" for call in ble_manager.write_command.await_args_list)
+
+
 def test_sensor_entity_native_value(device_spec, ble_manager) -> None:
     entity_def = EntityDef(platform="sensor", name="Temperature", unit="°C")
     entity = LiberatedBreadSensorEntity("AA:BB", "Device", device_spec, entity_def, ble_manager)
@@ -115,3 +128,29 @@ async def test_wifi_entity_base_update_and_unique_id(entity_def, wifi_manager) -
     wifi_manager.request_state = AsyncMock(return_value={"value": 1})
     await entity.async_update()
     assert entity.mapped_state("value") == 1
+
+
+
+def test_ble_entity_unavailable_after_connection_failure(device_spec, ble_manager) -> None:
+    ble_manager.devices["AA:BB"].available = False
+    entity_def = EntityDef(platform="sensor", name="Temperature")
+    entity = LiberatedBreadSensorEntity("AA:BB", "Device", device_spec, entity_def, ble_manager)
+
+    assert entity.available is False
+
+
+
+def test_temperature_sensor_uses_display_precision(device_spec, ble_manager) -> None:
+    for precision, expected in ((None, 2), (0.1, 1), (1, 0)):
+        entity_def = EntityDef(
+            platform="sensor",
+            name="Temperature",
+            device_class="temperature",
+            unit="C",
+            extensions={} if precision is None else {"precision": precision},
+        )
+        entity = LiberatedBreadSensorEntity(
+            "AA:BB", "Device", device_spec, entity_def, ble_manager
+        )
+
+        assert entity.suggested_display_precision == expected

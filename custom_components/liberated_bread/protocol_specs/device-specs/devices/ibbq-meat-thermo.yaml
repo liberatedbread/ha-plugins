@@ -6,7 +6,11 @@ device:
   name: "iBBQ / Inkbird BLE Meat Thermometer"
   manufacturer: "Inkbird / Tenergy Solis / various OEMs"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "sensor"
+  category_hierarchy: ["measurement", "temperature"]
   notes: >
     BLE BBQ/meat thermometer with 2-6 temperature probes. Sold under
     Inkbird, Tenergy Solis, and generic iBBQ brands. $15-25.
@@ -24,7 +28,18 @@ device:
 
     TEMPERATURE: uint16 LE per probe, in 0.1°C increments (divide by 10
     for °C). num_probes = data_length / 2. Arrives as notifications on
-    0xFFF4 after enabling realtime mode.
+    0xFFF4 after enabling realtime mode. Treat the value as signed:
+    probe-disconnect sentinel is 65526 (0xFFF6, int16 -10) on the GATT
+    path (pybq; matches cloudbbq's -10 check) and 0xFFFF on the
+    advertisement path (inkbird-ble).
+
+    PASSIVE BROADCAST (newer firmware): devices advertising as
+    iBBQ-1 / iBBQ-2 / iBBQ-4 / iBBQ-6 broadcast all probe temperatures
+    in BLE manufacturer data — signed int16 LE in 0.1°C starting at
+    payload offset 10 of the manufacturer-data record — no GATT
+    connection or credential needed for read-only monitoring. This is
+    how Home Assistant core's inkbird integration reads the IBT-4XS
+    (home-assistant/core#142370; library Bluetooth-Devices/inkbird-ble).
 
     ENABLE REALTIME: write `[0x0B, 0x01, 0x00, 0x00, 0x00, 0x00]` to
     0xFFF5. The device then streams temperature notifications on 0xFFF4
@@ -35,7 +50,13 @@ device:
     - Fahrenheit mode: `[0x02, 0x01, ...]`
     - Silence alarm: `[0x04, 0xFF, 0x00, 0x00, 0x00, 0x00]`
     - Set target temp: `[0x01, probe#, low0, low1, high0, high1]`
+      (probe# is 0-BASED — "probe-nr … from 0 onwards", uucidl gist)
     - Battery request: `[0x08, 0x24, 0x00, 0x00, 0x00, 0x00]`
+
+    BATTERY REPLY (on 0xFFF1 SettingsResult): header 0x24, then
+    currentVoltage uint16 LE, maxVoltage uint16 LE. If maxVoltage == 0
+    use the default max — 6550 per the uucidl gist, 6580 per pybq
+    (minor disagreement; treat the default as approximate).
 
     CHARACTERISTICS:
     - 0xFFF1 SettingsResult (notify) — responses to settings writes
@@ -44,7 +65,13 @@ device:
     - 0xFFF4 RealtimeData (notify) — live temperature stream
     - 0xFFF5 SettingsData (write) — configuration commands
 
-    DISCOVERY: advertised name "iBBQ", service UUID 0xFFF0.
+    DISCOVERY: advertised name "iBBQ" (newer firmware: "iBBQ-1/-2/-4/-6",
+    which also broadcast temperatures in manufacturer data — see PASSIVE
+    BROADCAST above), service UUID 0xFFF0.
+
+    VENDOR APP: Inkbird deprecated the BBQ GO / BBQ GO PRO apps (Dec 2022)
+    in favor of the unified INKBIRD app; the BLE protocol is unchanged and
+    was never officially documented.
 
     CONFIDENCE: HIGH for all UUIDs, credential packet, enable realtime,
     temperature encoding, and settings commands — sourced from
@@ -52,33 +79,39 @@ device:
 
   identification:
     local_name_prefix: "iBBQ"
-    service_uuids:
-      - "0000fff0-0000-1000-8000-00805f9b34fb"
 
   discovery:
     methods:
       - type: "ble_scan"
         ble:
+          # Prefix "iBBQ" also matches the newer iBBQ-1/-2/-4/-6 names;
+          # those firmwares broadcast all probe temps in manufacturer
+          # data (signed int16 LE, 0.1 °C, payload offset 10) — no
+          # connection or credential needed (HA core inkbird integration).
           local_name:
             match: "prefix"
             value: "iBBQ"
-          service_uuids:
-            - "0000fff0-0000-1000-8000-00805f9b34fb"
     identity:
       stable_keys: ["address"]
       display: "local_name"
     static_ip_required: false
 
   setup:
-    required: true
+    # `required: false` despite the mandatory credential write below: nothing is
+    # provisioned. The 15-byte packet is a fixed constant every client sends
+    # every time, not a per-device secret handed out during onboarding, so there
+    # is no setup step a user performs once. See `credentials.notes`.
+    required: false
     confidence: "high"
     notes: >
-      REQUIRED: after connecting, write the fixed 15-byte credential
-      packet to 0xFFF2 before any other operation. Then enable realtime
-      on 0xFFF5 to start receiving temperature data on 0xFFF4.
+      Nothing to provision, but the connection sequence is not optional:
+      after connecting, write the fixed 15-byte credential packet to 0xFFF2
+      before any other operation, or the device silently ignores everything
+      that follows. Then enable realtime on 0xFFF5 to start receiving
+      temperature data on 0xFFF4.
     methods:
       - type: "ble_direct"
-        verified: true
+        verified: false
         description: >
           Connect, authenticate with fixed credential, enable CCCD on
           0xFFF4, enable realtime on 0xFFF5.
@@ -125,6 +158,13 @@ device:
       notes: >
         The 15-byte credential is a fixed magic sequence, not real auth.
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
   - uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
     name: "iBBQ Service"
@@ -164,9 +204,11 @@ services:
               Set target temperature alarm for a probe.
               [0x01, probe_num, low_lo, low_hi, high_lo, high_hi]
               Temperatures as signed int16 in 0.1°C increments.
+              probe_num is 0-based ("probe-nr … from 0 onwards", uucidl
+              gist) — an earlier revision of this spec said 1-based.
             template: [0x01, "{probe}", "{low_lo}", "{low_hi}", "{high_lo}", "{high_hi}"]
             parameters:
-              probe: { type: "uint8", min: 1, max: 6 }
+              probe: { type: "uint8", min: 0, max: 5 }
               low_lo: { type: "uint8" }
               low_hi: { type: "uint8" }
               high_lo: { type: "uint8" }
@@ -179,11 +221,112 @@ services:
           Live temperature stream. Each notification is an array of uint16
           LE values (one per probe), each in 0.1°C. num_probes = data_length/2.
           Enable notifications (CCCD) before enabling realtime.
+          Probe-disconnect sentinel: 65526 (0xFFF6, i.e. int16 -10 — pybq,
+          matching cloudbbq's -10 check); the advertisement path uses
+          0xFFFF instead (inkbird-ble). Treat values as signed.
+          The layout below is what cloudbbq (app.js: a signed 16-bit LE read
+          per probe, divided by 10, Celsius) and pybq implement; reported,
+          not read back by this project. A notification is only as long as
+          the unit has probes — two probes give 4 bytes — so the fields for
+          probes the unit lacks are simply absent, not zero.
+        format:
+          - offset: 0
+            length: 2
+            name: "probe_1_temp"
+            type: "int16"
+            scale: 0.1
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {values: {-10: "disconnected"}}
+            notes: "-10 (raw 0xFFF6) means the probe is unplugged."
+          - offset: 2
+            length: 2
+            name: "probe_2_temp"
+            type: "int16"
+            scale: 0.1
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {values: {-10: "disconnected"}}
+            notes: "Same sentinel as probe 1."
+          - offset: 4
+            length: 2
+            name: "probe_3_temp"
+            type: "int16"
+            scale: 0.1
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {values: {-10: "disconnected"}}
+            notes: "Present on 4- and 6-probe units only."
+          - offset: 6
+            length: 2
+            name: "probe_4_temp"
+            type: "int16"
+            scale: 0.1
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {values: {-10: "disconnected"}}
+            notes: "Present on 4- and 6-probe units only."
+          - offset: 8
+            length: 2
+            name: "probe_5_temp"
+            type: "int16"
+            scale: 0.1
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {values: {-10: "disconnected"}}
+            notes: "6-probe units only."
+          - offset: 10
+            length: 2
+            name: "probe_6_temp"
+            type: "int16"
+            scale: 0.1
+            unit: "C"
+            device_class: "temperature"
+            no_reading: {values: {-10: "disconnected"}}
+            notes: "6-probe units only."
 
       - uuid: "0000fff1-0000-1000-8000-00805f9b34fb"
         name: "SettingsResult"
         properties: ["notify"]
-        notes: "Responses to settings writes on 0xFFF5."
+        notes: >
+          Responses to settings writes on 0xFFF5. Battery reply format:
+          header 0x24, currentVoltage uint16 LE, maxVoltage uint16 LE —
+          if maxVoltage == 0 fall back to the default max (6550 per
+          uucidl gist, 6580 per pybq; approximate). The device also
+          echoes the SilenceAlarm message here when the alarm is
+          silenced via the device button.
+          FRAME SELECTION: this characteristic carries every settings reply,
+          not only the battery one, and the layout below describes the
+          battery reply alone. Check byte 0 == 0x24 before trusting the
+          voltage fields; any other first byte is a different reply (the
+          silence-alarm echo, for one) and the offsets do not apply. The
+          reading is a gauge ratio, not a voltage in any known unit: battery
+          percent = battery_voltage_raw / battery_max_raw × 100, with
+          battery_max_raw replaced by roughly 6550 when the device reports 0
+          (uucidl gist, pybq). Reported.
+        format:
+          - offset: 0
+            length: 1
+            name: "reply_type"
+            type: "uint8"
+            role: "framing"
+            values:
+              0x24: "battery_reply"
+            notes: "Only 0x24 is described here; other replies share the characteristic."
+          - offset: 1
+            length: 2
+            name: "battery_voltage_raw"
+            type: "uint16"
+            device_class: "battery"
+            notes: >
+              Current battery reading in the device's own gauge units (the
+              open-source clients treat it as millivolt-like but none states
+              the unit). Divide by battery_max_raw for a fraction.
+          - offset: 3
+            length: 2
+            name: "battery_max_raw"
+            type: "uint16"
+            notes: "Full-scale value for battery_voltage_raw; 0 means use the ~6550 default."
 
       - uuid: "0000fff3-0000-1000-8000-00805f9b34fb"
         name: "HistoryData"
@@ -193,10 +336,65 @@ services:
 entities:
   - platform: "sensor"
     name: "Temperature"
+    device_class: "temperature"
+    unit: "C"
     state_characteristic: "0000fff4-0000-1000-8000-00805f9b34fb"
+    state_mapping:
+      value: "probe_1_temp"
+    notes: >
+      Probe 1. The other probes are further fields of the same
+      characteristic (probe_2_temp .. probe_6_temp); a consumer that wants
+      one tile per probe reads them from the format block.
   - platform: "sensor"
     name: "Battery"
+    device_class: "battery"
     state_characteristic: "0000fff1-0000-1000-8000-00805f9b34fb"
+    state_mapping:
+      value: "battery_voltage_raw"
+    commands:
+      poll: "request_battery"
+    notes: >
+      Raw gauge value, not a percent: the reply carries the reading and its
+      full-scale value as two fields and the percent is their ratio, which
+      the entity vocabulary cannot express (see remaining_unknowns). No unit
+      is claimed for the raw value. The reply only arrives after the battery
+      request is written to 0xFFF5.
+  - platform: "button"
+    name: "Silence Alarm"
+    commands:
+      press: "silence_alarm"
   - platform: "switch"
-    name: "Alarm"
-    state_characteristic: "0000fff5-0000-1000-8000-00805f9b34fb"
+    name: "Fahrenheit Display"
+    commands:
+      turn_on: "set_fahrenheit"
+      turn_off: "set_celsius"
+    notes: >
+      Switches the DEVICE display unit; the BLE temperature stream stays
+      0.1°C either way. No unit read-back is documented, so the switch is
+      write-only.
+
+helpful_urls:
+  - title: "INKBIRD IBBQ-4T manual"
+    url: "https://www.manualslib.com/manual/1910857/Inkbird-Ibbq-4t.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the IBBQ-4T, one of the exemplars in this spec.
+  - title: "INKBIRD: IBBQ-4T manual page"
+    url: "https://www.inkbird.com/pages/ibbq-4t-manual"
+    kind: "vendor_support"
+    description: >
+      Vendor's own manual page, kept current.
+
+remaining_unknowns:
+  - >
+    Battery percent is a ratio of two fields of the 0xFFF1 battery reply
+    (battery_voltage_raw / battery_max_raw), and the entity vocabulary has
+    no way to say "divide this field by that one" — so the Battery entity
+    binds the raw reading and a consumer that wants a percent must do the
+    division itself. The unit of the raw value (the open-source clients treat
+    it as millivolt-like, full scale about 6550) has not been established.
+  - >
+    0xFFF1 multiplexes every settings reply on one characteristic and the
+    format block describes only the 0x24 battery reply; a consumer must
+    check the first byte before decoding, because the schema has no
+    frame-selector to say so for it.

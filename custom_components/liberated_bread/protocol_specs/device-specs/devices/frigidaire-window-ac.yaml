@@ -1,8 +1,7 @@
 # Frigidaire WiFi Window Air Conditioner — Device Specification
-# Status: Cloud-only discovery confirmed by APK static analysis (updated 2026-07-15).
-#   App package analyzed: com.electrolux.oneapp.android.frigidaire v1.24, v2.0, v3.6
-#   APK/XAPK source: APKPure via apkeep. Older versions below 3.0 were obtained
-#   and decompiled; local networking remained provisioning/enrollment only.
+# Status: Cloud-only discovery confirmed by static analysis of the vendor
+#   Android app (updated 2026-07-15). Several releases, current and older,
+#   were examined; local networking remained provisioning/enrollment only.
 #   No steady-state LAN control discovery was found; local networking appears
 #   limited to SoftAP/AllJoyn/OCP provisioning and enrollment.
 # Copyright 2026 Pigs Can Fly Labs LLC
@@ -12,12 +11,18 @@ device:
   name: "Frigidaire WiFi Window Air Conditioner"
   manufacturer: "Frigidaire (Electrolux)"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "wifi"
+  category: "climate"
   notes: >
     WiFi-connected window AC units controlled via the Frigidaire app
-    (Electrolux platform). Covers FHWW series (8K-15K BTU) and Gallery
-    GHWQ series. Cloud-connected via Electrolux OCP servers. Gallery models include
-    an ionizer (Clean Air) feature.
+    (Electrolux platform). Covers FHWW series (8K-24K BTU; the range extends
+    to the 24,000 BTU FHWW245WE2) and Gallery GHWQ series. Cloud-connected
+    via Electrolux OCP servers. The ionizer (Clean Air) feature is
+    model-specific, not Gallery-wide: the official GHWQ083WC1 spec sheet
+    states "Clean Air Ionizer: No", while older Gallery Cool Connect models
+    (e.g. FGRC104WA1) do have one.
 
     DISCOVERY/AUTHENTICATION: this is WiFi cloud control, not a steady-state
     local LAN protocol. APK static analysis of Frigidaire
@@ -34,39 +39,23 @@ device:
     Discovery for users happens through the Frigidaire/Electrolux app account
     after app-based pairing. The replacement control path must authenticate to
     the Electrolux cloud/OCP account, enumerate appliances assigned to that
-    account, then send commands through the cloud API or websocket.
+    account, then send commands through the cloud API or websocket. An official
+    path now exists alongside the reverse-engineered OCP one: the Electrolux
+    Developer API (developer.electrolux.one) plus the official Apache-2.0
+    Python SDK (electrolux-oss/electrolux-group-developer-sdk), reported to
+    work with NA-region Frigidaire 2.0 app credentials.
 
     Protocol details still need network captures to confirm exact request and
     payload formats, but local device discovery is closed as cloud-only for
     post-pairing control based on the inspected APK.
   identification:
     ssid_prefix: "Air_Conditioner"
-    discovery: "Electrolux/Frigidaire app and cloud account enumeration"
-    local_discovery: false
-    provisioning_local_only:
-      softap_ssid_prefixes: ["AJ", "@E", "IOT", "Air_Conditioner", "Dehumidifier"]
-      protocols: ["AllJoyn onboarding", "OCP provisioning"]
-      setup_endpoint: "192.168.6.1:3002"
-      legacy_cleartext_exception: "192.168.0.1"
-      udp_broadcast_port: 3000
-      legacy_setup_commands:
-        - "DELTA_NIU_HTTP_REQUEST"
-        - "DELTA_NIU_COOKIE_SIGN"
-        - "DELTA_NIU_SET_CLOUD_PASSWORD"
-        - "OCP_CLOUD_POST_APPLIANCE"
-        - "AJ_NIU_ONBOARD"
-        - "LOCAL_ROBOT_PASSWORD"
-    cloud_provider: "Electrolux OCP / Frigidaire app"
-    cloud_endpoints_observed:
-      - "https://api.ocp-dev.electrolux.one"
-      - "https://api.ocp-staging.electrolux.one"
-      - "https://frigidaire.app.electrolux.one/"
-      - "wss://ws.eu.ocp-dev.electrolux.one"
-      - "wss://ws.eu.ocp-staging.electrolux.one"
-      - "/appliance/api/v2/appliances?includeMetadata=true"
-      - "/appliance/api/v2/appliances/{applianceId}/command"
-      - "/appliance/api/v3/appliances/info"
-      - "/remote-control/api/v1/appliances/"
+    notes: >
+      No local discovery once the unit is on the home network: the
+      Electrolux/Frigidaire app enumerates appliances through the cloud
+      account, and the SSID prefix above is the only signal a scanner sees
+      (setup-time SoftAP). The provisioning-AP details and observed cloud
+      endpoints are under protocol_details.
 
   discovery:
     methods:
@@ -76,7 +65,14 @@ device:
           auth_method: "oauth2"
           device_list_endpoint:
             method: "GET"
-            url: "https://api.electrolux.com/ocp/v1/appliances"
+            url: "https://api.ocp.electrolux.one/appliance/api/v2/appliances?includeMetadata=true"
+            notes: >
+              The earlier api.electrolux.com/ocp/v1/appliances URL does not
+              resolve (NXDOMAIN) and no OCP client references it. Working path
+              on the OCP cloud; NA accounts use the regional base
+              https://api.us.ocp.electrolux.one. The official Electrolux
+              Developer API exposes the same enumeration at
+              https://api.developer.electrolux.one/api/v1/appliances.
             response_mapping:
               stable_keys:
                 - source: "json://applianceId"
@@ -120,21 +116,28 @@ device:
             actor: "client"
             notes: "Open gap: the highest-value capture target for this device, since it is the only moment local credentials are in play."
     factory_reset:
-      confidence: "low"
-      effect: "Expected to clear WiFi credentials and the account binding, returning the unit to pairing mode. Not verified here."
+      confidence: "high"
+      effect: "Clears WiFi credentials and the account binding, returning the unit to pairing mode. Vendor-documented in an official Frigidaire support article (the router-change procedure)."
       procedures:
         - name: "Control panel button sequence"
           steps:
-            - action: "Hold the WiFi/Connect button on the unit until the WiFi indicator blinks to re-enter pairing mode."
+            - action: "Remove the appliance from the Frigidaire 2.0 app."
               actor: "user"
-              notes: "Vendor-documented and model-specific; verify against the manual before relying on it."
+            - action: "Press and hold the Wi-Fi/Connect button for 10 seconds (the unit may beep)."
+              actor: "user"
+            - action: "Unplug the appliance for 30 seconds, then plug it back in."
+              actor: "user"
+              notes: "Wait at least 60 seconds after plugging back in before attempting the connection process again."
     rejoin:
       in_place_supported: false
       requires_factory_reset: true
       notes: >
         Changing routers means re-running app onboarding. If the vendor cloud
         is retired, that path disappears and the unit cannot be re-bound at
-        all — the practical definition of a bricked smart appliance.
+        all — the practical definition of a bricked smart appliance. This is
+        not hypothetical for this device family: Frigidaire deactivated the
+        1.0 Smart App outright and required owners to re-onboard their
+        appliances to the Frigidaire 2.0 app.
     credentials:
       wifi_passphrase_protection: "unknown"
       stored_on_device:
@@ -142,11 +145,62 @@ device:
         - "Cloud/account binding for the appliance"
       issued_to_client: []
 
+  pairing:
+    required: true
+    confidence: "medium"
+    # No local control surface exists (see device.notes), so this block
+    # describes the only gate there is: the cloud account the unit is bound to.
+    security_mode: "app_layer"
+    bonding: "none"
+    pin:
+      source: "user_chosen"
+      notes: >
+        The credential a client holds is the owner's Electrolux account, never
+        anything issued by the appliance. Either the account's email and
+        password, signed in over OAuth2 to the OCP cloud as
+        bm1549/home-assistant-frigidaire does, or an API key plus access and
+        refresh tokens generated for that account in the Electrolux Developer
+        Portal, as electrolux-oss/electrolux-group-developer-sdk expects.
+    exclusivity:
+      single_connection: false
+      single_bond: false
+      recovery: >
+        Nothing to clear on the appliance: any number of clients can sign in
+        to the same account. A unit that does not show up in the appliance
+        list is usually bound to a different account. Remove it there, or
+        follow setup.factory_reset and onboard it again.
+    unpair:
+      supported: true
+      requires_factory_reset: false
+      clears: "That client's account session or developer tokens; the appliance and its account binding are untouched."
+      notes: >
+        Revocation happens at the account, not the appliance: delete the API
+        key in the developer portal, or change the account password (whether
+        that also kills refresh tokens already issued is not established).
+        Moving the appliance to another account is a different operation.
+        Remove it from the app, then reset it per setup.factory_reset.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        A new client needs nothing at the hardware. The Wi-Fi/Connect hold
+        belongs to onboarding (setup method cloud_account), which binds the
+        unit to an account once; it does not authorise individual clients.
+    notes: >
+      The APK audit in device.notes found only provisioning-time local paths,
+      so no LAN or BLE surface exists to authorise against. A client signs in
+      to the Electrolux cloud as the account owner, enumerates the appliances
+      bound to that account, and sends attribute writes through it. Nothing a
+      client stores survives the service: when Electrolux retires it, or the
+      account, every client loses control at once. Frigidaire switching off
+      its 1.0 Smart App and making owners re-onboard to the 2.0 app is the
+      precedent. Confidence is medium because two working open clients
+      authenticate this way; this project has not replayed either.
+
 http_endpoints:
   - method: "GET"
     path: "/appliance/api/v2/appliances?includeMetadata=true"
     name: "Appliance List"
-    description: "Cloud account enumeration path observed in APK strings."
+    description: "Cloud account enumeration path; path and GET method confirmed in the app's table of cloud endpoints against the api.ocp.electrolux.one production host."
     response_body:
       content_type: "application/json"
 
@@ -157,75 +211,346 @@ http_endpoints:
     response_body:
       content_type: "application/json"
 
-  - method: "POST"
+  - method: "PUT"
     path: "/appliance/api/v2/appliances/{applianceId}/command"
     name: "Appliance Command"
-    description: "Cloud command path observed in APK strings; exact payload requires traffic capture."
+    description: >
+      Cloud command path; path and PUT method confirmed in the app's table
+      of cloud endpoints. Payload is a single-property JSON map keyed by an
+      OCP attribute name, e.g. {"fanSpeedSetting": "LOW"} or {"executeCommand":
+      "ON"}, sent one property per call (medium confidence, app-derived, not
+      hardware-verified; exact serialization requires traffic capture).
+      Every entry in the top-level `commands:` block is one PUT to this
+      endpoint, and its `arguments` map is the JSON body: a `{parameter}`
+      value is filled from the control (set_temperature sends
+      {"targetTemperatureC": <temperature>}), a literal is sent as written
+      (turn_on sends {"executeCommand": "ON"}). Entity `commands` values
+      name those entries.
     request_body:
       content_type: "application/json"
 
   - method: "POST"
     path: "/remote-control/api/v1/appliances/"
     name: "Remote Control"
-    description: "Cloud remote-control path observed in APK strings; exact payload requires traffic capture."
+    status: "unverified"
+    description: "String literal present only as a raw string in the analysed app builds; no call site references it, so the HTTP method (POST shown is a placeholder) and payload are uncorroborated."
     request_body:
       content_type: "application/json"
+
+commands:
+  # OCP control is attribute writes, and an attribute write with its value
+  # already chosen is exactly what a command is — so each one gets a name a
+  # role map can point at, instead of the role map carrying the attribute and
+  # a convention for reading it. Every entry is one PUT to the Appliance
+  # Command endpoint with a single-property JSON body; see that endpoint for
+  # the encoding and its confidence.
+  #
+  # Confidence is uniformly `reported`: the attribute names and value
+  # vocabularies come from the app's bundled capability profiles and its
+  # attribute-name enum, not from a traffic capture.
+  set_temperature:
+    description: "Set the target temperature in Celsius."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      targetTemperatureC: "{temperature}"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+        description: "The appliance's OCP id, taken from the Appliance List response. Account-scoped rather than secret, but per-device and not guessable — a client without it must fail the send."
+      temperature:
+        type: "uint8"
+        min: 16
+        max: 30
+        unit: "C"
+        description: "16-30 C in steps of 1, per the bundled capability profile."
+    verification: "reported"
+  set_fan_mode:
+    description: "Set fan speed."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      fanSpeedSetting: "{fan_mode}"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+      fan_mode:
+        type: "string"
+        enum: ["AUTO", "HIGH", "MIDDLE", "LOW", "TURBO"]
+        description: "The profile spells the middle step MIDDLE, not Medium. TURBO drops out of the allowed set while energySavingMode is ON."
+    verification: "reported"
+  set_hvac_mode:
+    description: "Set the operating mode."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      mode: "{hvac_mode}"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+      hvac_mode:
+        type: "string"
+        enum: ["AUTO", "COOL", "FANONLY", "HEAT"]
+        description: "Eco is NOT a mode value — it is the separate energySavingMode attribute."
+    verification: "reported"
+  turn_on:
+    description: "Power the unit on."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      executeCommand: "ON"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    notes: "executeCommand is write-only; power state reads back from `mode`, not from this attribute."
+    verification: "reported"
+  turn_off:
+    description: "Power the unit off."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      executeCommand: "OFF"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    verification: "reported"
+  sleep_mode_on:
+    description: "Enable sleep mode."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      sleepMode: "ON"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    notes: "The app's window-AC capability profile omits sleepMode, so availability on window units is unverified."
+    verification: "reported"
+  sleep_mode_off:
+    description: "Disable sleep mode."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      sleepMode: "OFF"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    verification: "reported"
+  display_on:
+    description: "Turn the panel display to full brightness."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      displayLight: "DISPLAY_LIGHT_100"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    notes: "displayLight is an enum, not a boolean."
+    verification: "reported"
+  display_off:
+    description: "Turn the panel display off."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      displayLight: "DISPLAY_LIGHT_0"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    verification: "reported"
+  energy_saving_on:
+    description: "Enable energy-saving (eco) mode."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      energySavingMode: "ON"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    notes: "Turning this on removes TURBO from the allowed fanSpeedSetting values, per the profile's triggers."
+    verification: "reported"
+  energy_saving_off:
+    description: "Disable energy-saving (eco) mode."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      energySavingMode: "OFF"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    verification: "reported"
+  clean_air_on:
+    description: "Enable the ionizer."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      cleanAirMode: "ON"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    notes: "The window-AC capability profile marks cleanAirMode access 'read', so write support is unverified — lower confidence than the rest of this block."
+    verification: "hypothesis"
+  clean_air_off:
+    description: "Disable the ionizer."
+    transport: "http"
+    method: "PUT"
+    path: "/appliance/api/v2/appliances/{applianceId}/command"
+    arguments:
+      cleanAirMode: "OFF"
+    parameters:
+      applianceId:
+        type: "string"
+        source: "credential:appliance_id"
+    verification: "hypothesis"
 
 entities:
   - platform: "climate"
     name: "Air Conditioner"
     features: ["target_temperature", "fan_mode", "hvac_mode"]
+    min_temp: 16
+    max_temp: 30
+    temp_step: 1
+    notes: >
+      OCP wire names below come from the app's bundled window-AC
+      capability profile and its attribute-name enum; medium
+      confidence, app-derived, not verified against hardware.
+      targetTemperatureC is readwrite, 16-30 C in steps of 1 (the app's
+      attribute enum also maps a targetTemperatureF attribute; the bundled
+      profiles declare only the C spelling). hvac_mode values are
+      AUTO/COOL/FANONLY/HEAT; eco is not a mode value but the separate
+      energySavingMode attribute. fan_mode values are
+      AUTO/HIGH/MIDDLE/LOW/TURBO (the profile's spelling is "MIDDLE", not
+      Medium). Power is the write-only executeCommand attribute with
+      values ON/OFF.
+      Every `commands` value in this and the other entities below names an
+      entry in the top-level `commands:` block, each of which is one OCP
+      attribute write to the "Appliance Command" endpoint (PUT
+      .../appliances/{applianceId}/command).
     state_topic: "appliance/{device_id}/state"
     state_mapping:
-      current_temperature: "current_temperature"
-      target_temperature: "target_temperature"
-      fan_mode: "fan_speed"
+      current_temperature: "ambientTemperatureC"
+      target_temperature: "targetTemperatureC"
+      fan_mode: "fanSpeedSetting"
       hvac_mode: "mode"
     commands:
       set_temperature: "set_temperature"
-      set_fan_mode: "set_fan_speed"
-      set_hvac_mode: "set_mode"
-      turn_on: "set_power_on"
-      turn_off: "set_power_off"
+      set_fan_mode: "set_fan_mode"
+      set_hvac_mode: "set_hvac_mode"
+      turn_on: "turn_on"
+      turn_off: "turn_off"
 
   - platform: "sensor"
     name: "Room Temperature"
     device_class: "temperature"
-    unit: "°F"
+    unit: "F"
+    notes: "ambientTemperatureC is the wire name in the app's attribute enum, but the bundled window-AC capability profile declares no ambient-temperature attribute; low confidence until a traffic capture confirms it."
     state_topic: "appliance/{device_id}/state"
     state_mapping:
-      value: "current_temperature"
+      value: "ambientTemperatureC"
 
   - platform: "binary_sensor"
     name: "Filter Alert"
     device_class: "problem"
+    notes: "filterState is a read-only enum (GOOD/CLEAN/CHANGE/BUY); any value other than GOOD is a problem state. cleanFilterAlertReset is a write-only attribute that clears the alert."
     state_topic: "appliance/{device_id}/state"
     state_mapping:
-      value: "filter_alert"
+      value: "filterState"
 
   - platform: "switch"
     name: "Sleep Mode"
+    notes: "sleepMode attribute (readwrite, OFF/ON) per the app's attribute enum and its bundled portable-AC capability profiles; the window-AC profile omits it, so availability on window units is unverified. Medium confidence."
     state_topic: "appliance/{device_id}/state"
     state_mapping:
-      value: "sleep_mode"
+      value: "sleepMode"
     commands:
-      turn_on: "set_sleep_on"
-      turn_off: "set_sleep_off"
+      turn_on: "sleep_mode_on"
+      turn_off: "sleep_mode_off"
 
   - platform: "switch"
     name: "Display"
+    notes: "displayLight is an enum (DISPLAY_LIGHT_0/DISPLAY_LIGHT_100), not a boolean; the window-AC capability profile declares it readwrite."
     state_topic: "appliance/{device_id}/state"
     state_mapping:
-      value: "display"
+      value: "displayLight"
     commands:
-      turn_on: "set_display_on"
-      turn_off: "set_display_off"
+      turn_on: "display_on"
+      turn_off: "display_off"
+
+  - platform: "switch"
+    name: "Energy Saving (Eco)"
+    notes: "energySavingMode attribute (readwrite, OFF/ON) — eco is this separate attribute, not a value of mode. Per the window-AC capability profile's triggers, turning it ON removes TURBO from the allowed fanSpeedSetting values."
+    state_topic: "appliance/{device_id}/state"
+    state_mapping:
+      value: "energySavingMode"
+    commands:
+      turn_on: "energy_saving_on"
+      turn_off: "energy_saving_off"
 
   - platform: "switch"
     name: "Clean Air (Ionizer)"
+    notes: "cleanAirMode attribute (OFF/ON). The window-AC capability profile marks it access 'read', so write support is unverified and the commands below are low confidence."
     state_topic: "appliance/{device_id}/state"
     state_mapping:
-      value: "clean_air"
+      value: "cleanAirMode"
     commands:
-      turn_on: "set_clean_air_on"
-      turn_off: "set_clean_air_off"
+      turn_on: "clean_air_on"
+      turn_off: "clean_air_off"
+
+helpful_urls:
+  - title: "bm1549/home-assistant-frigidaire (HACS)"
+    url: "https://github.com/bm1549/home-assistant-frigidaire"
+    description: "HACS custom component for Frigidaire ACs via the Electrolux cloud API; cloud fallback where the local path documented here is unavailable."
+  - title: "Frigidaire Gallery FGRC1244T100 use and care manual"
+    url: "https://www.manualslib.com/manual/1834955/Frigidaire-Gallery-Fgrc1244t100.html"
+    kind: "manual"
+    description: >
+      Vendor manual for a Wi-Fi window unit of the generation this spec covers.
+
+protocol_details:
+  # Moved out of device.identification: none of this is a scan-time signal.
+  provisioning_local_only:
+    softap_ssid_prefixes: ["AJ", "@E", "IOT", "Air_Conditioner", "Dehumidifier", "ELUX", "AC", "DEHUM"]
+    protocols: ["AllJoyn onboarding", "OCP provisioning"]
+    setup_endpoint: "192.168.6.1:3002"
+    legacy_cleartext_exception: "192.168.0.1"
+    udp_broadcast_port: 3000
+    legacy_setup_steps: >
+      The legacy flow, in the app's order: an HTTP request to the module,
+      a cookie-signing exchange, setting the cloud password on the module,
+      posting the appliance to the OCP cloud, AllJoyn onboarding, and a
+      local password step.
+  cloud_provider: "Electrolux OCP / Frigidaire app"
+  cloud_endpoints_observed:
+    - "https://api.ocp-dev.electrolux.one"
+    - "https://api.ocp-staging.electrolux.one"
+    - "https://frigidaire.app.electrolux.one/"
+    - "wss://ws.eu.ocp-dev.electrolux.one"
+    - "wss://ws.eu.ocp-staging.electrolux.one"
+    - "https://api.ocp.electrolux.one (production; regional bases api.us.ocp.electrolux.one for NA, api.eu.ocp.electrolux.one for EU)"
+    - "wss://ws.ocp.electrolux.one (production; regional wss://ws.us.ocp.electrolux.one, wss://ws.eu.ocp.electrolux.one)"
+    - "/appliance/api/v2/appliances?includeMetadata=true"
+    - "/appliance/api/v2/appliances/{applianceId}/command"
+    - "/appliance/api/v3/appliances/info"
+    - "/remote-control/api/v1/appliances/"

@@ -1,7 +1,14 @@
 # Airthings Wave Family — Device Spec
-# Derived from static analysis of com.airthings.airthings APK
-# APK source: apkeep (APKPure mirror) → xapk → extracted APK
-# APK SHA-256: 3ab7010d8c9808fee82650b29a8d836012de3a2b0c0f3c78b0c1c23d87de8bc8
+# Derived from static analysis of the official Airthings Android app.
+# HCI capture: a local Nordic-sniffer capture, not committed (Wave Gen 2,
+# firmware G-BLE-2.2.3) — used to verify advertisement layout,
+# combined-packet format, and the ASRACP Griffin command set against live
+# traffic.
+# HCI capture 2: a second local capture (same sniffer and unit, 44 min
+# steady-state, four vendor-app sessions) — adds the first
+# observed ASR history notification (230-byte pending-hour block), the
+# report-measurements request that triggers it, the advertisement
+# "new 5-minute data" flag pulse, and live dataset-info counter behavior.
 # Copyright 2026 Pigs Can Fly Labs LLC
 # SPDX-License-Identifier: Apache-2.0
 
@@ -9,18 +16,41 @@ device:
   name: "Airthings Wave Family"
   manufacturer: "Airthings ASA"
   manufacturer_status: "active"
+  testing:
+    status: untested
+    detail: capture-verified
+    notes: >
+      Nobody on this project has driven an Airthings unit from this
+      document. Evidence includes two local Nordic-sniffer HCI captures of
+      the vendor app talking to a Wave Gen 2 on firmware G-BLE-2.2.3 and
+      public Home Assistant issue captures of G-BLE-2.1.0. The local captures
+      establish the advertisement layout, combined packet, Griffin command
+      set, a 230-byte pending-hour block and the "new 5-minute data" flag
+      pulse. Public captures establish multi-block history transfer, tail
+      voltage/index fields, the pre/post-RTC 0x74 clock domains, the 0xFF
+      empty-slot sentinel and the two-byte 0x72 request.
+
+      That is stronger than static analysis and weaker than driving the
+      device, and the gap matters here: a capture shows the vendor app's
+      happy path only. The other five models in the family were never on
+      the wire, and no write this spec documents has been sent by anything
+      but the vendor's own app.
   protocol: "ble"
+  category: "sensor"
+  category_hierarchy: ["measurement", "environmental"]
   notes: >
     Family of BLE air quality monitors: Wave (radon), Wave Plus (radon + CO₂ +
     VOC + pressure), Wave Mini (temp/humidity/mold risk), Wave Gen 2, View Plus
     (particulate + display), and Hub (gateway). All devices share a common
-    GATT profile architecture (AtGattProfile) with per-model service UUIDs,
+    app GATT-profile architecture with per-model service UUIDs,
     manufacturer ID 820 (0x0334) in advertisement data, and a standardized
     ASR/ASRACP protocol for reading sensor data and controlling the device.
 
     DISCOVERY: Scan for service UUIDs in advertisement. Manufacturer data
     (company ID 820) carries 4-byte serial number followed by 2-byte flags.
-    Device type identified by which service UUID is present in scan response.
+    Device type identified by which service UUID is present in the
+    advertisement itself (ADV_IND incomplete 128-bit service UUID list) —
+    the HCI capture shows the scan response is empty on Wave Gen 2.
 
     COMMUNICATION: Connect to the air sensor service UUID. Sensor data read
     via two paths:
@@ -29,14 +59,34 @@ device:
     2. ASR (Air Sensor Read) characteristic — notifications carry packed
        multi-sensor data records. ASRACP (Access Control Point) used to
        request historical data dumps, configure device settings, set time, etc.
+       On newer firmware the ASRACP characteristic multiplexes two command
+       sets: the legacy ASRACP opcodes (0x01-0x04, 0xF8/0xF9) and the newer
+       "Griffin" direct opcodes (0x02 dataset info, 0x66 UI settings, 0x6D
+       self check, 0x72-0x74 clock/flash, 0x76-0x79 region), the latter
+       confirmed by HCI capture on Wave Gen 2 firmware G-BLE-2.2.3.
 
     CONFIDENCE: Service/characteristic UUIDs are HIGH — sourced directly
-    from decompiled Java/Kotlin code with explicit per-model UUID tables.
-    ASRACP opcode protocol is HIGH — full opcode/format tables extracted.
-    Sensor data parsing confidence is MEDIUM — format codes and offsets are
-    known but actual byte packing needs HCI snoop verification.
-    Security is MEDIUM — ATCommandSetFrame suggests optional PIN/challenge
-    auth but flow not fully decoded.
+    from the app's own per-model UUID tables;
+    Wave Gen 2 ASR/ASRACP/combined UUIDs additionally exercised in capture.
+    Advertisement serial/flags layout is HIGH — capture-verified against the
+    app's scan-result decoder and its legacy device bit tables.
+    Combined sensor-data packet format is HIGH on Wave Gen 2 — 20-byte
+    record captured and decoded against the app's current-values parser.
+    ASRACP opcode protocol is HIGH — full opcode/format tables extracted
+    and the Griffin subset observed live. Note opcode 0x02 is overloaded:
+    legacy "delete measurements" vs Griffin "dataset info"; the captured
+    firmware answered 0x02 with dataset info.
+    ASR notification framing on Griffin firmware is HIGH for Wave Gen 2.
+    Local and public captures contain report-measurements writes answered by
+    one or more 230-byte ASR notifications, including consecutive public
+    blocks with indexes 2 and 3 and a completion count of 2. The local
+    pending-hour block was cross-validated slot-by-slot against combined-
+    characteristic reads in the same session. The legacy multi-record ASR
+    framing described in the app (flags byte + optional fields per record)
+    was NOT what Griffin firmware sent and remains MEDIUM, app-derived only.
+    Security is MEDIUM — the app's command-set frame parser suggests optional
+    PIN/challenge auth but the flow is not fully decoded; captured sessions
+    ran entirely without pairing, bonding, or encryption (no SMP traffic).
 
   identification:
     manufacturer_data:
@@ -47,7 +97,7 @@ device:
           length: 4
           name: "serial_number"
           type: "uint32"
-          description: "Device serial number (big-endian)"
+          description: "Device serial number (little-endian — all three official Airthings readers decode LE, e.g. wave-reader struct '<HLH')"
         - offset: 4
           length: 2
           name: "flags"
@@ -57,8 +107,23 @@ device:
             bit 3 = wave disabled, bit 5 = ring spinning blue,
             bit 6 = waved in last 5 min, bit 7 = pairing mode,
             bit 8 = new 5-min data, bit 9 = new 60-min data,
-            bits 10-11 = ring color (0=auto, 1=white, 2=green, 3=yellow, 4=red),
+            bits 10-11 = ring colour (0=auto, 1=white, 2=green, 3=yellow, 4=red),
+            bit 12 = hub connected (GriffinScanResultData),
             bit 15 = POST failed.
+            Capture-validated: a Wave Gen 2 advertised flags 0x0021 (bits 0+5,
+            error + ring spinning blue, seen during device setup).
+            Long-capture (44 min steady state, same unit): flags held 0x0009
+            with bit 0x0002 additionally raised for ~20 s once every 300 s —
+            a beacon that a fresh 5-minute sample was just taken (the pulses
+            align with the device's 5-minute sampling tick; clients can scan
+            for this bit as a wake-on-new-data signal instead of polling).
+            The 0x0009 value is echoed as the last u16 of the Griffin
+            self-check response, corroborating the little-endian decode —
+            but note the pulsing bit then lands on "RTC not set" and the
+            steady bits on "error"/"wave disabled" in the app's table above,
+            so the app bit NAMES fit the observed behaviour poorly on Griffin
+            firmware; treat the pulse timing as capture-fact and the bit
+            labels as MEDIUM confidence.
     service_uuids:
       - "b42e1f6e-ade7-11e4-89d3-123b93f75cba"
       - "b42e4a8e-ade7-11e4-89d3-123b93f75cba"
@@ -88,14 +153,22 @@ device:
 
   setup:
     required: false
-    confidence: "medium"
+    confidence: "high"
     notes: >
       No provisioning required. BLE connection only. Device scan filters
-      per-model service UUID. No pairing or PIN required for basic sensor
-      reads. Optional password/PIN may be used for ASRACP write commands
-      (ATCommandSetFrame parsing suggests challenge-response auth path).
+      per-model service UUID. No pairing or PIN required for sensor reads
+      or for the ASRACP writes observed in the HCI capture (no SMP
+      traffic). An optional password/PIN path may still exist for other
+      operations (command-set frame parsing suggests a challenge-response
+      auth path, not exercised in the capture).
     methods:
       - type: "ble_direct"
+        # HCI capture of a vendor-app session against a Wave Gen 2 (Nordic
+        # sniffer, airthings_2950_wave_capture.pcapng): connect, enable
+        # ASRACP indications + ASR notifications, read combined sensor data,
+        # and exchange ASRACP Griffin commands all succeeded with no pairing
+        # or bonding. The ASR notification record format itself was not
+        # exercised in the capture window.
         verified: true
         description: >
           Scan for Airthings service UUIDs (manufacturer ID 820), connect,
@@ -113,14 +186,31 @@ device:
           - action: "Connect and read sensor data via standard BLE characteristics or ASR notifications."
             actor: "client"
     factory_reset:
-      confidence: "low"
-      effect: "Unknown. Likely hold button for extended period."
-      procedures:
-        - name: "Unknown — requires hardware testing"
-          steps:
-            - action: "Hold device button for 10+ seconds."
-              actor: "user"
-              expect: "Device resets and re-advertises."
+      # `false` rather than `unknown`: this is an established absence, not an
+      # unanswered question. Researched 2026-08-25 against the vendor manual
+      # and Airthings' own reset-button article — see
+      # ~/research/airthings-wave-family/PAIRING-RESET.md.
+      applicable: false
+      confidence: medium
+      effect: >
+        Nothing to reset. The Wave family has no reset control and no
+        documented factory-reset procedure: the vendor manual describes
+        activation as pulling the battery tab and pairing as an in-app step,
+        and no button is described anywhere on the housing.
+      description: >
+        Worth stating loudly because the obvious search leads somewhere wrong.
+        Airthings DOES document a reset button, at length, with a five-second
+        hold that clears WiFi and Bluetooth pairing and shows a countdown on
+        the display — and all of that belongs to the VIEW series, a different
+        product. A Wave Plus, Wave Radon or Wave Mini has neither the button
+        nor the display, so someone following those instructions is looking
+        for a control that does not exist on the device in their hand.
+
+        There is also little for a reset to clear: the Wave is BLE-only, holds
+        no network credentials, and never bonds (an HCI capture of a full
+        vendor-app session shows no SMP traffic at all — see `pairing`). A new
+        client just connects. Removing the batteries restarts the sensor, but
+        no vendor source describes that as clearing anything.
     rejoin:
       in_place_supported: true
       requires_factory_reset: false
@@ -131,70 +221,110 @@ device:
       issued_to_client: []
       notes: "BLE-only for sensor access. Hub variant adds WiFi but config is done via BLE."
 
-variants:
-  - model: "Wave (Gen 1)"
-    identification:
-      service_uuids:
-        - "b42e1f6e-ade7-11e4-89d3-123b93f75cba"
+  pairing:
+    required: false
+    confidence: "high"
+    security_mode: "none"
+    bonding: "optional"
     notes: >
-      Radon-only monitor. Sensors: radon 24h avg, radon long-term avg,
-      temperature, humidity. Device type code: dTWave=1 in legacy code.
-      Sensor indices: 0=radon24h, 2=longTerm, 3=temp, 4=humidity, 5=status.
-    sensors: ["radon", "temperature", "humidity"]
+      A 44-minute HCI capture of four vendor-app sessions, including a full
+      history readout, contains zero SMP traffic: sensor reads, DIS reads and
+      every ASRACP write ran unauthenticated over an unencrypted link. So
+      nothing is required. A central may still bond on its own initiative and
+      the device will accept it, which is why `bonding` is optional rather
+      than none — and why the rejoin note tells a user to clear the OS bond if
+      one exists. An optional PIN/challenge path may exist for operations the
+      capture did not exercise; the app's command-set frame parsing hints at
+      one, but it was never seen on the wire.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        The device does expose a pairing-mode state — bit 7 of the sensor
+        flags field reports it — but nothing in the documented surface needs
+        it. Reading the flag is useful for showing a user what the device
+        thinks it is doing; entering the mode is not a prerequisite for
+        anything here.
+  variants:
+    - model: "Wave (Gen 1)"
+      identification:
+        service_uuids:
+          - "b42e1f6e-ade7-11e4-89d3-123b93f75cba"
+      notes: >
+        Radon-only monitor. Sensors: radon 24h avg, radon long-term avg,
+        temperature, humidity. Device type code: dTWave=1 in legacy code.
+        Sensor indices: 0=radon24h, 2=longTerm, 3=temp, 4=humidity, 5=status.
+      sensors: ["radon", "temperature", "humidity"]
 
-  - model: "Wave (Gen 2)"
-    identification:
-      service_uuids:
-        - "b42e4a8e-ade7-11e4-89d3-123b93f75cba"
-    notes: >
-      Updated Wave with Gen 2 hardware. Different service UUID and
-      ASR/ASRACP characteristic UUIDs. Same sensor suite as Gen 1.
-      ASR: b42e538a, ASRACP: b42e50d8, Combined: b42e4dcc.
-    sensors: ["radon", "temperature", "humidity"]
+    - model: "Wave (Gen 2)"
+      identification:
+        service_uuids:
+          - "b42e4a8e-ade7-11e4-89d3-123b93f75cba"
+      notes: >
+        Updated Wave with Gen 2 hardware. Different service UUID and
+        ASR/ASRACP characteristic UUIDs. Same sensor suite as Gen 1.
+        ASR: b42e538a, ASRACP: b42e50d8, Combined: b42e4dcc.
+        Serial number prefix 2950 (the app's Wave 2 serial prefix); BLE firmware
+        is named "G-BLE-x.y.z" (capture: G-BLE-2.2.3-master+0).
+        Capture-verified (airthings_2950_wave_capture.pcapng): b42e4a8e is
+        advertised in ADV_IND, the combined characteristic returns the
+        20-byte packet documented below, and the ASRACP characteristic
+        accepts the Griffin command set (self check, dataset info, clock,
+        UI settings, external flash version) over write/indicate with no
+        pairing. Self-check response byte 6 = device type 0x01 (WAVE2).
+        The local capture additionally verified a pending-hour history block
+        (twelve 5-minute slots; format on b42e538a), and the advertisement's
+        ~20 s "new 5-minute data" flag pulse every 300 s. Public G-BLE-2.1.0
+        captures add multi-block history transfers and the corrected tail,
+        request, clock-domain and sentinel semantics documented below.
+      sensors: ["radon", "temperature", "humidity", "light"]
 
-  - model: "Wave Plus"
-    identification:
-      service_uuids:
-        - "b42e1c08-ade7-11e4-89d3-123b93f75cba"
-    notes: >
-      Radon + CO₂ + VOC + temperature + humidity + pressure.
-      Device type code: dTWavePlus=2 in legacy code.
-      ASR: b42e2fc2, ASRACP: b42e2d06, Combined: b42e2a68.
-      Includes dew point characteristic (2A7B) and pressure (2A6D).
-    sensors: ["radon", "co2", "voc", "temperature", "humidity", "pressure"]
+    - model: "Wave Plus"
+      identification:
+        service_uuids:
+          - "b42e1c08-ade7-11e4-89d3-123b93f75cba"
+      notes: >
+        Radon + CO₂ + VOC + temperature + humidity + pressure.
+        Device type code: dTWavePlus=2 in legacy code.
+        ASR: b42e2fc2, ASRACP: b42e2d06, Combined: b42e2a68.
+        Includes dew point characteristic (2A7B) and pressure (2A6D).
+      sensors:
+        ["radon", "co2", "voc", "temperature", "humidity", "pressure", "light"]
 
-  - model: "Wave Mini"
-    identification:
-      service_uuids:
-        - "b42e3882-ade7-11e4-89d3-123b93f75cba"
-    notes: >
-      Compact temp/humidity/mold risk monitor. No radon.
-      Smallest form factor. Same common GATT profile with ASR/ASRACP.
-    sensors: ["temperature", "humidity"]
+    - model: "Wave Mini"
+      identification:
+        service_uuids:
+          - "b42e3882-ade7-11e4-89d3-123b93f75cba"
+      notes: >
+        Compact temp/humidity/mold risk monitor. No radon.
+        Smallest form factor. Same common GATT profile with ASR/ASRACP.
+        The BLE packet on the combined data characteristic (b42e3b98, struct
+        "<2B5HLL") also carries pressure and VOC, beyond the temp/humidity the
+        marketing description suggests.
+      sensors: ["temperature", "humidity", "pressure", "voc", "light"]
 
-  - model: "Wave Mist"
-    notes: >
-      Humidifier variant. Referenced in Instrument.Type enum
-      (WAVE_MIST_GEN_1) but no separate GATT profile found in this
-      APK version. May share service UUID with Mini.
+    - model: "Wave Mist"
+      notes: >
+        Humidifier variant. Referenced in Instrument.Type enum
+        (WAVE_MIST_GEN_1) but no separate GATT profile found in this
+        APK version. May share service UUID with Mini.
 
-  - model: "View Plus"
-    identification:
-      service_uuids:
-        - "b42e90a2-ade7-11e4-89d3-123b93f75cba"
-    notes: >
-      Air quality monitor with display. Particulate matter (PM) + radon +
-      CO₂. Uses Albatross GATT profile with product provisioning service
-      b42eb4a6 for WiFi/BLE configuration. Alias: "Albatross" in code.
-    sensors: ["radon", "co2", "pm", "temperature", "humidity"]
+    - model: "View Plus"
+      identification:
+        service_uuids:
+          - "b42e90a2-ade7-11e4-89d3-123b93f75cba"
+      notes: >
+        Air quality monitor with display. Particulate matter (PM) + radon +
+        CO₂. Uses Albatross GATT profile with product provisioning service
+        b42eb4a6 for WiFi/BLE configuration. Alias: "Albatross" in code.
+      sensors: ["radon", "co2", "pm", "temperature", "humidity"]
 
-  - model: "Hub"
-    identification:
-      service_uuids:
-        - "b42e77de-ade7-11e4-89d3-123b93f75cba"
-    notes: >
-      Gateway/hub device. Bridges sub-devices to cloud.
-      Limited sensor data available directly via BLE.
+    - model: "Hub"
+      identification:
+        service_uuids:
+          - "b42e77de-ade7-11e4-89d3-123b93f75cba"
+      notes: >
+        Gateway/hub device. Bridges sub-devices to cloud.
+        Limited sensor data available directly via BLE.
 
 services:
   # === Wave Gen 1 Air Sensor Service ===
@@ -217,7 +347,8 @@ services:
             length: 1
             name: "flags"
             type: "uint8"
-            description: "Bit 0=baseTimePresent, bit 1=datasetIndexPresent, bit 2=timeOffsetPresent, bit 3=sensorStatusPresent, bit 4=noData"
+            role: "framing"
+            notes: "Bit 0=baseTimePresent, bit 1=datasetIndexPresent, bit 2=timeOffsetPresent, bit 3=sensorStatusPresent, bit 4=noData"
 
       - uuid: "b42e24fa-ade7-11e4-89d3-123b93f75cba"
         name: "ASRACP (Air Sensor Read Access Control Point)"
@@ -279,7 +410,7 @@ services:
             value: [0xF8, 0x0C]
 
           set_ring_color:
-            description: "Set LED ring color (vendor command 0x06)."
+            description: "Set LED ring colour (vendor command 0x06)."
             template: [0xF8, 0x06, "{color}"]
             parameters:
               color: { type: "uint8", min: 0, max: 4, description: "0=auto, 1=white, 2=green, 3=yellow, 4=red" }
@@ -333,16 +464,289 @@ services:
       - uuid: "b42e538a-ade7-11e4-89d3-123b93f75cba"
         name: "ASR (Air Sensor Read)"
         properties: ["notify"]
-        notes: "Same ASR protocol as Wave Gen 1. See Wave Gen 1 ASR for frame format."
+        notes: >
+          On Griffin firmware a report-measurements write on ASRACP (see
+          griffin_report_measurements) is answered by ONE OR MORE 230-byte
+          notifications on this characteristic, one per selected hourly
+          history record, followed by an ASRACP completion indication carrying
+          the block count. Public G-BLE-2.1.0 captures contain consecutive
+          blocks with record indexes 2 and 3 and a completion count of 2;
+          the local G-BLE-2.2.3 capture contains the pending hour as twelve
+          5-minute slots per sensor, oldest first (slot 11 matched the
+          combined-characteristic reading taken seconds later). Requires a
+          large ATT MTU — the vendor app negotiated 247; behaviour at the
+          default MTU 23 is unobserved. Slot arrays for sensors the model
+          lacks are all-0xFF (Wave 2: the 144-byte region at offset 56, sized
+          for six more 12-slot u16 arrays — presumably pressure/CO₂/VOC and
+          friends on Wave Plus, unobserved). Layout below was decoded from
+          captures and the app's history parser, and cross-checked against
+          same-session self-check and combined-data responses. This does NOT
+          follow the legacy per-record ASR framing documented on the Wave Gen
+          1 ASR characteristic; that framing remains unobserved on this
+          firmware.
+        format:
+          - offset: 0
+            length: 2
+            name: "diagnostic_counter_0"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 2
+            length: 2
+            name: "diagnostic_counter_1"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 4
+            length: 2
+            name: "diagnostic_counter_2"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 6
+            length: 2
+            name: "diagnostic_counter_3"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 8
+            length: 2
+            name: "diagnostic_counter_4"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 10
+            length: 2
+            name: "diagnostic_counter_5"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 12
+            length: 2
+            name: "diagnostic_counter_6"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 14
+            length: 2
+            name: "diagnostic_counter_7"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Raw diagnostic counter; its individual meaning is unknown."
+          - offset: 16
+            length: 2
+            name: "radon_24h_avg"
+            type: "uint16"
+            endianness: "little"
+            unit: "Bq/m³"
+            no_reading: {values: {65535: "unavailable"}}
+            notes: >
+              Snapshot, equals the combined-characteristic value. If any of
+              the eight diagnostic counters or either radon average is
+              0xFFFF, the app's parser marks the radon summary unavailable;
+              do not display the remaining words as a valid summary.
+          - offset: 18
+            length: 2
+            name: "radon_longterm_avg"
+            type: "uint16"
+            endianness: "little"
+            unit: "Bq/m³"
+            no_reading: {values: {65535: "unavailable"}}
+            notes: "Snapshot; 0xFFFF in any of the first ten u16 fields makes the radon summary unavailable."
+          - offset: 20
+            length: 24
+            name: "temperature_slots"
+            type: "bytes"
+            notes: >
+              12 x uint16 LE, one per 5-minute slot, oldest first, in
+              centikelvin: °C = value/100 - 273.15. Capture: 29572-29581 =
+              22.57-22.66 °C, tracking the combined reads.
+          - offset: 44
+            length: 12
+            name: "humidity_slots"
+            type: "bytes"
+            notes: "12 x uint8, 0.5 %RH per count. Capture: 107 = 53.5 %RH."
+          - offset: 56
+            length: 144
+            name: "absent_sensor_slots"
+            type: "bytes"
+            notes: >
+              All 0xFF on Wave 2. Room for six more 12-slot uint16 arrays;
+              expected to carry pressure/CO₂/VOC (and unknown others) on
+              Wave Plus. Unobserved populated.
+          - offset: 200
+            length: 12
+            name: "ambient_light_slots"
+            type: "bytes"
+            notes: "12 x uint8 raw ambient light, same scale as combined byte 2. Capture: 11-17."
+          - offset: 212
+            length: 6
+            name: "unknown"
+            type: "bytes"
+            role: "framing"
+            notes: "00 00 00 20 00 00 in the local capture; meaning unknown."
+          - offset: 218
+            length: 4
+            name: "base_time"
+            type: "uint32"
+            endianness: "little"
+            role: "timestamp"
+            notes: >
+              Matches dataset-info base_time. After 0x73 initializes the RTC
+              this is Unix seconds; its clock domain before RTC initialization
+              is unproven and must not be assumed to be Unix time.
+          - offset: 222
+            length: 1
+            name: "invalid_flag"
+            type: "uint8"
+            role: "framing"
+            notes: "History validity flag consumed by the app's parser; 0x00 denotes a valid block, nonzero marks it invalid."
+          - offset: 223
+            length: 1
+            name: "dataset_number"
+            type: "uint8"
+            role: "framing"
+            notes: "Dataset number reported by dataset info; this is not the request's zero-based dataset offset."
+          - offset: 224
+            length: 2
+            name: "input_voltage"
+            type: "uint16"
+            endianness: "little"
+            unit: "mV"
+            notes: >
+              Input voltage, not a scaled radon average. Public captures show
+              2770 and 2793 mV in consecutive blocks; the 2793 mV value also
+              appears at bytes 26-27 of the adjacent self-check response.
+          - offset: 226
+            length: 1
+            name: "orientation_wave_count"
+            type: "uint8"
+            notes: "Upper nibble = orientation, lower nibble = wave (gesture) count, as in the combined packet."
+          - offset: 227
+            length: 1
+            name: "last_populated_slot"
+            type: "uint8"
+            role: "framing"
+            notes: "Zero-based index of the last populated 5-minute slot; 11 means all twelve slots are populated."
+          - offset: 228
+            length: 2
+            name: "hourly_record_index"
+            type: "uint16"
+            endianness: "little"
+            role: "framing"
+            notes: "Zero-based hourly record index. Consecutive public blocks carry 2 and 3, not record counts."
 
       - uuid: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
         name: "ASRACP (Air Sensor Read Access Control Point)"
-        properties: ["write", "indicate"]
-        notes: "Same ASRACP protocol as Wave Gen 1."
+        properties: ["write", "write_without_response", "indicate"]
+        notes: >
+          Public GATT declaration property byte 0x2C = write,
+          write-without-response and indicate. Same ASRACP protocol as Wave
+          Gen 1, multiplexed with the newer
+          "Griffin" direct command set on firmware G-BLE >= 1.2.1
+          (commands below; older firmware wraps the same operations in the
+          0x71 passthrough envelope). Capture-verified on G-BLE-2.2.3:
+          writes of 0x6D/0x74/0x02/0x66/0x72 each answered by an
+          indication echoing the opcode with a status byte (0x00 = OK).
+          A 9-byte 0x01 report-measurements request sent as ATT Write Command
+          (0x52, no response) triggers one or more 230-byte blocks on the ASR
+          characteristic, then a six-byte indication here:
+          [0x01, status, block_count u16le, trailing u16]. Public evidence:
+          [0x01, 0x00, 0x02, 0x00, 0x00, 0x00] completed a two-block transfer.
+          See griffin_report_measurements.
 
       - uuid: "b42e4dcc-ade7-11e4-89d3-123b93f75cba"
         name: "Combined Sensor Data"
         properties: ["read", "notify"]
+        notes: >
+          Packed 20-byte multi-sensor current readings (format below).
+          Layout from the app's current-values parser (shared with Wave Plus)
+          and validated byte-for-byte against the capture: humidity 53.5 %,
+          radon 13/11 Bq/m³, 24.16 °C, pressure/CO₂/VOC null (0xFF) on
+          Wave 2, which lacks those sensors. 0xFF (uint8) or 0xFFFF
+          (uint16, either byte 0xFF) marks an absent sensor value.
+        format:
+          - offset: 0
+            length: 1
+            name: "reserved"
+            type: "uint8"
+            role: "framing"
+            notes: "Not parsed by the app; 0x01 in capture."
+          - offset: 1
+            length: 1
+            name: "humidity"
+            type: "uint8"
+            scale: 0.5
+            unit: "%"
+            no_reading: {values: {255: "no value"}}
+          - offset: 2
+            length: 1
+            name: "ambient_light"
+            type: "uint8"
+            notes: "Raw ambient light level (0-255)."
+          - offset: 3
+            length: 1
+            name: "orientation_wavecount"
+            type: "uint8"
+            notes: "Upper nibble = orientation, lower nibble = wave (gesture) count."
+          - offset: 4
+            length: 2
+            name: "radon_24h_avg"
+            type: "uint16"
+            unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 6
+            length: 2
+            name: "radon_longterm_avg"
+            type: "uint16"
+            unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 8
+            length: 2
+            name: "temperature"
+            type: "uint16"
+            scale: 0.01
+            unit: "C"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 10
+            length: 2
+            name: "pressure"
+            type: "uint16"
+            scale: 2
+            unit: "Pa"
+            no_reading: {values: {65535: "not fitted"}}
+            notes: "Wave Plus only; 0xFFFF on Wave 2."
+          - offset: 12
+            length: 2
+            name: "co2"
+            type: "uint16"
+            unit: "ppm"
+            no_reading: {values: {65535: "not fitted"}}
+            notes: "Wave Plus only; 0xFFFF on Wave 2."
+          - offset: 14
+            length: 2
+            name: "voc"
+            type: "uint16"
+            unit: "ppb"
+            no_reading: {values: {65535: "not fitted"}}
+            notes: "Wave Plus only; 0xFFFF on Wave 2."
+          - offset: 16
+            length: 4
+            name: "reserved2"
+            type: "bytes"
+            role: "framing"
+            notes: >
+              Not parsed by the app; 01 00 ff ff in the setup capture,
+              00 00 ff ff throughout the steady-state long capture — byte
+              16 varies (meaning unknown), bytes 18-19 always 0xFFFF.
 
   # === Wave Plus Air Sensor Service ===
   - uuid: "b42e1c08-ade7-11e4-89d3-123b93f75cba"
@@ -362,30 +766,191 @@ services:
       - uuid: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
         name: "Combined Sensor Data"
         properties: ["read", "notify"]
+        notes: >
+          Same packed 20-byte layout as the Wave Gen 2 combined
+          characteristic (see b42e4dcc) — the app parses both with the
+          same current-values parser, with pressure/CO₂/VOC populated here.
+          APK-derived; the capture only exercised the Wave 2 instance.
+          The format block below restates that shared layout so the fields
+          are machine-readable on this characteristic too — consumers
+          resolve a characteristic's byte layout by UUID, and a
+          prose-only cross-reference left every Wave Plus reading
+          undecodable. Field-level confidence matches the source: layout
+          HIGH from the shared parser, Wave Plus values themselves not
+          exercised in capture. 0xFF (uint8) or 0xFFFF (uint16) marks an
+          absent sensor value.
+        format:
+          - offset: 0
+            length: 1
+            name: "reserved"
+            type: "uint8"
+            role: "framing"
+            notes: "Not parsed by the app."
+          - offset: 1
+            length: 1
+            name: "humidity"
+            type: "uint8"
+            scale: 0.5
+            unit: "%"
+            no_reading: {values: {255: "no value"}}
+          - offset: 2
+            length: 1
+            name: "ambient_light"
+            type: "uint8"
+            notes: "Raw ambient light level (0-255)."
+          - offset: 3
+            length: 1
+            name: "orientation_wavecount"
+            type: "uint8"
+            notes: "Upper nibble = orientation, lower nibble = wave (gesture) count."
+          - offset: 4
+            length: 2
+            name: "radon_24h_avg"
+            type: "uint16"
+            unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 6
+            length: 2
+            name: "radon_longterm_avg"
+            type: "uint16"
+            unit: "Bq/m³"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 8
+            length: 2
+            name: "temperature"
+            type: "uint16"
+            scale: 0.01
+            unit: "C"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 10
+            length: 2
+            name: "pressure"
+            type: "uint16"
+            scale: 2
+            unit: "Pa"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 12
+            length: 2
+            name: "co2"
+            type: "uint16"
+            unit: "ppm"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 14
+            length: 2
+            name: "voc"
+            type: "uint16"
+            unit: "ppb"
+            no_reading: {values: {65535: "no value"}}
+          - offset: 16
+            length: 4
+            name: "reserved2"
+            type: "bytes"
+            role: "framing"
+            notes: "Not parsed by the app."
 
   # === Wave Mini Air Sensor Service ===
   - uuid: "b42e3882-ade7-11e4-89d3-123b93f75cba"
     name: "Wave Mini Air Sensor Service"
     variants: ["Wave Mini"]
     characteristics:
-      # ASR/ASRACP UUIDs for Mini not explicitly extracted but follow same pattern
-      - uuid: "00002a6e-0000-1000-8000-00805f9b34fb"
-        name: "Temperature"
+      - uuid: "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+        name: "Combined Sensor Data"
         properties: ["read", "notify"]
-        notes: "Standard BLE temperature characteristic. Most Airthings devices also expose individual sensor characteristics."
+        notes: >
+          Packed multi-sensor current readings, struct "<2B5HLL": unused,
+          temperature, pressure, humidity, VOC, unused x3 — the packet carries
+          pressure and VOC in addition to temperature/humidity. Confirmed by
+          Airthings/wavemini-reader (CURR_VAL_UUID) and Airthings/airthings-ble
+          (CHAR_UUID_WAVEMINI_DATA). Field offsets and transforms below are
+          taken from those two readers' decode functions
+          (wavemini-reader CurrentValues.from_bytes: temperature =
+          u16@2/100 - 273.15, humidity = u16@6/100, voc = u16@8;
+          airthings-ble _decode_wave_mini adds pressure = u16@4/50 and
+          ambient light from byte 0). MEDIUM confidence: vendor-published
+          source code, not verified against live traffic here. NOTE the
+          temperature is centikelvin — unlike every other model in this
+          family, which reports centidegrees Celsius.
+        format:
+          - offset: 0
+            length: 1
+            name: "ambient_light"
+            type: "uint8"
+            notes: >
+              Raw ambient light level; airthings-ble runs it through its
+              illuminance converter. Offset 0 is deliberate: of the two
+              leading uint8s in "<2B5HLL", _decode_wave_mini reads val[0]
+              (the FIRST byte) as illuminance; byte 1 (the second uint8) is
+              read by neither vendor decoder. Note this differs from the
+              Wave/Wave Plus combined packet, where byte 0 is reserved and
+              ambient light sits at byte 2.
+          - offset: 2
+            length: 2
+            name: "temperature"
+            type: "uint16"
+            scale: 0.01
+            value_offset: -273.15
+            unit: "C"
+            notes: "Centikelvin on the wire: °C = raw/100 - 273.15 (wavemini-reader)."
+          - offset: 4
+            length: 2
+            name: "pressure"
+            type: "uint16"
+            scale: 0.02
+            unit: "hPa"
+            notes: "raw/50 hPa per airthings-ble; wavemini-reader ignores this field."
+          - offset: 6
+            length: 2
+            name: "humidity"
+            type: "uint16"
+            scale: 0.01
+            unit: "%"
+          - offset: 8
+            length: 2
+            name: "voc"
+            type: "uint16"
+            unit: "ppb"
+            notes: >
+              wavemini-reader's docstring says ppm, but the Airthings app,
+              airthings-ble/Home Assistant, and this family's own UI
+              thresholds (griffin_ui_settings: VOC yellow/red 250/2000)
+              all treat the raw count as ppb.
 
-      - uuid: "00002a6f-0000-1000-8000-00805f9b34fb"
-        name: "Humidity"
-        properties: ["read", "notify"]
+      - uuid: "b42e3ef4-ade7-11e4-89d3-123b93f75cba"
+        name: "ASRACP (Air Sensor Read Access Control Point)"
+        properties: ["write", "indicate"]
+        notes: >
+          Access control point. Confirmed by Airthings/airthings-ble
+          (COMMAND_UUID_WAVE_MINI) and ESPHome
+          (ACCESS_CONTROL_POINT_CHARACTERISTIC_UUID).
+
+      # The Mini also exposes the standard temperature (2A6E) and humidity
+      # (2A6F) characteristics. They are declared ONCE, with their full byte
+      # layout, under the Environmental Sensing Service (0x181A) below —
+      # duplicate bare stubs used to live here and shadowed the real
+      # declarations for consumers resolving first match.
 
   # === View Plus Service ===
+  # NOTE: b42e77de-… was previously nested here as a *characteristic*, but it is
+  # the Hub/Bridge device's primary SERVICE UUID, not a characteristic of View
+  # Plus. It is already recorded machine-readably in
+  # device.identification.service_uuids and device.discovery, so the fact is
+  # preserved; it is restated here because a service with no recovered
+  # characteristics cannot currently be expressed as a `services` entry (the
+  # schema makes `characteristics` required with minItems 1).
   - uuid: "b42e90a2-ade7-11e4-89d3-123b93f75cba"
     name: "View Plus Air Sensor Service"
     variants: ["View Plus"]
-    characteristics:
-      - uuid: "b42e77de-ade7-11e4-89d3-123b93f75cba"
-        name: "Hub/Bridge Service"
-        notes: "Hub device uses this as primary service UUID."
+    notes: >
+      Sibling service: b42e77de-ade7-11e4-89d3-123b93f75cba is the Airthings
+      Hub/Bridge device's primary service UUID.
+      View Plus's own ASR/ASRACP characteristic UUIDs were not extracted from the
+      app; the family shares the ASR/ASRACP profile documented on the Wave and
+      Wave Plus services above, but the View Plus UUIDs are unconfirmed and are
+      deliberately not guessed here.
+    # No characteristics: View Plus's own ASR/ASRACP UUIDs were never recovered.
+    # This service therefore cannot validate against the current schema, which
+    # requires `characteristics` with minItems 1. Left deliberately incomplete
+    # rather than populated with guessed or borrowed UUIDs. See the PR body.
 
   # === Product Provisioning (Albatross) ===
   - uuid: "b42eb4a6-ade7-11e4-89d3-123b93f75cba"
@@ -448,74 +1013,98 @@ services:
             type: "uint8"
             unit: "%"
 
-  - uuid: "00002a6e-0000-1000-8000-00805f9b34fb"
-    name: "Temperature Characteristic"
-    properties: ["read", "notify"]
-    notes: "Standard BLE temperature. Available on most models as individual characteristic."
-    format:
-      - offset: 0
-        length: 2
-        name: "temperature"
-        type: "sint16"
-        scale: 0.01
-        unit: "°C"
+  # These five were filed directly in `services` although they are
+  # characteristics (they carry `properties`/`format`, not `characteristics`).
+  # They are re-nested below under the Bluetooth SIG services that define them.
+  # NOTE: the two parent service UUIDs are the SIG-standard owners of these
+  # characteristic UUIDs, not values observed on the device.
+  - uuid: "0000181a-0000-1000-8000-00805f9b34fb"
+    name: "Environmental Sensing Service"
+    notes: >
+      Bluetooth SIG standard Environmental Sensing Service (0x181A), the defined
+      owner of the temperature/humidity/pressure/dew-point characteristics below.
+      The service UUID is inferred from the SIG assignment rather than captured;
+      the characteristic UUIDs themselves came from the vendor app.
+    characteristics:
+      - uuid: "00002a6e-0000-1000-8000-00805f9b34fb"
+        name: "Temperature Characteristic"
+        properties: ["read", "notify"]
+        notes: "Standard BLE temperature. Available on most models (including Wave Mini) as individual characteristic. Sole declaration of this UUID."
+        format:
+          - offset: 0
+            length: 2
+            name: "temperature"
+            type: "int16"
+            scale: 0.01
+            unit: "C"
 
-  - uuid: "00002a6f-0000-1000-8000-00805f9b34fb"
-    name: "Humidity Characteristic"
-    properties: ["read", "notify"]
-    notes: "Standard BLE humidity."
-    format:
-      - offset: 0
-        length: 2
-        name: "humidity"
-        type: "uint16"
-        scale: 0.01
-        unit: "%RH"
+      - uuid: "00002a6f-0000-1000-8000-00805f9b34fb"
+        name: "Humidity Characteristic"
+        properties: ["read", "notify"]
+        notes: "Standard BLE humidity. Available on most models (including Wave Mini). Sole declaration of this UUID."
+        format:
+          - offset: 0
+            length: 2
+            name: "humidity"
+            type: "uint16"
+            scale: 0.01
+            unit: "%"
 
-  - uuid: "00002a6d-0000-1000-8000-00805f9b34fb"
-    name: "Pressure Characteristic"
-    properties: ["read", "notify"]
-    notes: "Standard BLE pressure. Available on Wave Plus."
-    format:
-      - offset: 0
-        length: 4
-        name: "pressure"
-        type: "uint32"
-        scale: 0.1
-        unit: "Pa"
+      - uuid: "00002a6d-0000-1000-8000-00805f9b34fb"
+        name: "Pressure Characteristic"
+        properties: ["read", "notify"]
+        notes: >
+          Standard BLE pressure (SIG: uint32, 0.1 Pa resolution). Available
+          on Wave Plus. The scale below yields hPa (= mbar) directly:
+          0.1 Pa = 0.001 hPa. This matches the vendor app, which decodes
+          this characteristic as uint32 LE / 1000.
+        format:
+          - offset: 0
+            length: 4
+            name: "pressure"
+            type: "uint32"
+            scale: 0.001
+            unit: "hPa"
 
-  - uuid: "00002a7b-0000-1000-8000-00805f9b34fb"
-    name: "Dew Point Characteristic"
-    properties: ["read", "notify"]
-    notes: "Standard BLE dew point. Available on Wave Plus."
-    format:
-      - offset: 0
-        length: 2
-        name: "dew_point"
-        type: "sint16"
-        scale: 0.01
-        unit: "°C"
+      - uuid: "00002a7b-0000-1000-8000-00805f9b34fb"
+        name: "Dew Point Characteristic"
+        properties: ["read", "notify"]
+        notes: "Standard BLE dew point. Available on Wave Plus."
+        format:
+          - offset: 0
+            length: 2
+            name: "dew_point"
+            type: "int16"
+            scale: 0.01
+            unit: "C"
 
-  - uuid: "00002a08-0000-1000-8000-00805f9b34fb"
-    name: "Current Time"
-    properties: ["read", "write"]
-    notes: "Device RTC. Write to set device clock."
+  - uuid: "00001805-0000-1000-8000-00805f9b34fb"
+    name: "Current Time Service"
+    notes: >
+      Bluetooth SIG standard Current Time Service (0x1805), the defined owner of
+      the Current Time characteristic below. Service UUID inferred from the SIG
+      assignment rather than captured.
+    characteristics:
+      - uuid: "00002a08-0000-1000-8000-00805f9b34fb"
+        name: "Current Time"
+        properties: ["read", "write"]
+        notes: "Device RTC. Write to set device clock."
 
   # === TI OAD Firmware Update Service ===
   - uuid: "f000ffc0-0451-4000-b000-000000000000"
     name: "TI OAD Firmware Update Service"
-    notes: "Texas Instruments Over-the-Air Download service for firmware updates. Available on most models."
+    notes: "Texas Instruments Over-the-Air Download service for firmware updates. Available on most models. The update path: a generic client lists it read-only (see features[firmware_update])."
     characteristics:
       - uuid: "f000ffc2-0451-4000-b000-000000000000"
         name: "OAD Image Block Request"
         properties: ["write"]
         notes: "Write firmware image blocks."
       - uuid: "f000ffc1-0451-4000-b000-000000000000"
-        name: "OAD Image Notify"
+        name: "OAD Image Identify"
         properties: ["notify"]
-        notes: "Notification channel for OAD status."
+        notes: "TI OAD Image Identify: the image header is offered here before any block is sent, and the device answers on it. (Previously mislabelled 'Image Notify'; TI's OAD service documentation names ffc1 Image Identify.)"
       - uuid: "f000ffc5-0451-4000-b000-000000000000"
-        name: "OAD Image Control"
+        name: "OAD Extended Control"
         properties: ["write", "notify"]
         notes: "Control OAD transfer (start, abort, commit)."
       - uuid: "f000ffc3-0451-4000-b000-000000000000"
@@ -578,53 +1167,575 @@ commands:
       minutes: { type: "uint8", min: 0, max: 59 }
       seconds: { type: "uint8", min: 0, max: 59 }
 
-security:
-  bonding: "optional"
-  pairing: "optional"
-  encryption: "optional"
-  authentication: "unknown"
-  notes: >
-    Standard BLE GATT connection — no mandatory bonding or pairing for
-    reading sensor data. ASRACP write commands may require authentication
-    via ATCommandSetFrame challenge-response (AT+CHALLENGE, AT+CMD, etc.).
-    This aspect has NOT been confirmed — needs HCI snoop to verify whether
-    writes require auth or are plaintext.
+  # === "Griffin" direct command set (Wave Gen 2 / Wave Plus firmware
+  # G-BLE >= 1.2.1) ===
+  # Multiplexed onto the same ASRACP characteristic (Wave Gen 2: b42e50d8,
+  # Wave Plus: b42e2d06) as the legacy opcodes above. Every response is an
+  # indication that echoes the opcode at byte 0 followed by a status byte
+  # (0x00 = success; the app's dataset-info parser surfaces nonzero as an
+  # ASRACP error). All commands below except region reads were observed in
+  # HCI captures. Firmware older than G-BLE-1.3.0 wraps the same operations
+  # in a passthrough envelope instead: [0x71, 0x54] for dataset info,
+  # [0x71, 0x53, 0x01, 0x00] for clock read, and
+  # [0x71, 0x52, 0x01, 0x00, 0x00, 0x00, time_u32le x4] for clock set
+  # (per the app's passthrough path; responses carry the same 0x71 header,
+  # one byte longer than the direct responses). Do not generalize the direct
+  # 0x72-0x74 commands to every other 0x71 selector.
 
-timing:
-  connect_delay_ms: 500
-  connect_timeout_ms: 10000
-  scan_timeout_s: 60
-  notes: >
-    Device samples sensors every 3600 seconds (1 hour) by default.
-    5-minute and 60-minute data availability flagged in advertisement.
-    Sensor read via BLE is real-time upon connection + notification enable.
+  griffin_self_check:
+    description: >
+      Self check / device info. Response (30 bytes max):
+      [0x6D, status, uptime_u32le, device_type, reserved, msp_version (2B),
+      ...]. device_type: 0=unknown, 1=Wave 2, 2=Wave Plus, 3=Wave Mini.
+      Capture: response byte 6 was 0x01 (WAVE2), uptime ~14 h. Bytes 24-25
+      are an unknown u16le diagnostic value. Bytes 26-27 are input voltage
+      u16le in mV: public captures contain 2793 mV here and in the adjacent
+      history block's bytes 224-225. Bytes 28-29 are the advertisement flags
+      word (u16le).
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    value: [0x6D]
+
+  griffin_get_dataset_info:
+    description: >
+      Dataset (history buffer) info. Request carries a zero-based dataset
+      offset byte. Response after the 2-byte header: base_time u32le
+      (all-0xFF = none), dataset_number u8, slot_count u8, session_id u16le,
+      then TWO u16le both equal to the record count (23,23 later 24,24 in
+      the local capture; possibly record_count plus last-record sequence).
+      slot_count is the number of completed 5-minute slots in the pending
+      hour; 0xFF means there is no pending slot data, not slot 255. A public
+      response with slot_count 0xFF also carried zero records. After 0x73
+      initializes the RTC, base_time is Unix seconds; its clock domain before
+      the first 0x73 remains unproven. NOTE: opcode 0x02 collides with the
+      legacy "delete measurements" opcode — on Griffin firmware 0x02 means
+      dataset info.
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    template: [0x02, "{dataset_offset}"]
+    parameters:
+      dataset_offset: { type: "uint8", description: "Zero-based dataset offset, not the dataset_number returned in the response." }
+
+  griffin_report_measurements:
+    description: >
+      Fetch one or more 230-byte hourly history blocks. Send this 9-byte
+      request as ATT Write Command (write without response). Byte 1 is the
+      range operator, byte 2 is flags, byte 3 is the sensor index, byte 4 is
+      the ZERO-BASED DATASET OFFSET, bytes 5-6 are min_seq u16le, and bytes
+      7-8 are max_seq u16le. Public vector
+      [0x01,0x02,0x00,0x00,0x00,0x02,0x00,0x00,0x00] uses operator 2,
+      flags/sensor/dataset offset 0, min_seq 2 and max_seq 0. The device
+      answers with one or more ASR notifications (b42e538a; ATT MTU >= 233),
+      then an ASRACP indication [0x01,status,block_count u16le,trailing u16].
+      The public request returned blocks with record indexes 2 and 3 and a
+      completion count of 2. Enable ASR notifications and ASRACP indications
+      first.
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    template: [0x01, "{operator}", "{flags}", "{sensor_index}", "{dataset_offset}", "{min_seq}", "{max_seq}"]
+    parameters:
+      operator: { type: "uint8", min: 1, max: 6, description: "Range operator; public capture used 2 (all records below threshold)." }
+      flags: { type: "uint8", min: 0, max: 15 }
+      sensor_index: { type: "uint8", min: 0, max: 13 }
+      dataset_offset: { type: "uint8", description: "Zero-based dataset offset; do not substitute dataset_number." }
+      min_seq: { type: "uint16", endianness: "little" }
+      max_seq: { type: "uint16", endianness: "little" }
+
+  griffin_get_current_date:
+    description: >
+      Read device clock. Response is exactly 10 bytes:
+      [0x74, status, reserved (4B), time u32le]. Before the first 0x73
+      initializes the RTC, time is seconds since boot; public pre-RTC values
+      403, 425 and 427 tracked self-check uptime. After 0x73, the same field
+      is Unix seconds; a public post-RTC value 1686888679 matched capture
+      wall time. Clients must track whether 0x73 has initialized the RTC
+      rather than always interpreting the field as Unix time.
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    value: [0x74]
+
+  griffin_set_current_date:
+    description: "Initialize the device RTC to Unix time (u32le); subsequent 0x74 responses use the Unix clock domain."
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    template: [0x73, "{time_u32le_b0}", "{time_u32le_b1}", "{time_u32le_b2}", "{time_u32le_b3}"]
+    parameters:
+      time_u32le_b0: { type: "uint8" }
+      time_u32le_b1: { type: "uint8" }
+      time_u32le_b2: { type: "uint8" }
+      time_u32le_b3: { type: "uint8" }
+
+  griffin_read_external_flash_image_version:
+    description: >
+      Read external flash firmware image version. The request is exactly TWO
+      bytes, [0x72,image_type], with no zero padding. Response is 6 bytes:
+      [0x72, status, major, minor, patch, build]; version string is
+      "major.minor.patch" (0xFF = invalid). Requires G-BLE >= 1.2.1.
+      Public vector: request [0x72,0x01], response
+      [0x72,0x00,0x02,0x00,0x11,0x00].
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    template: [0x72, "{image_type}"]
+    parameters:
+      image_type: { type: "uint8", description: "Firmware image selector; 0x01 in captures." }
+
+  griffin_ui_settings:
+    description: >
+      Read/write UI settings. Sub-command byte: 0=GET, 1=SET,
+      2=SET_TO_DEFAULT. GET response after the 2-byte header:
+      humidity upper-yellow u8, upper-red u8, lower-yellow u8, lower-red u8
+      (%RH), radon yellow/red u16le (Bq/m³), VOC yellow/red u16le (ppb),
+      CO₂ yellow/red u16le (ppm), then a settings byte (lower nibble =
+      light setting, upper nibble = sound setting) and an indicator byte
+      (lower nibble = alive-indicator, upper nibble bit 0 = alarm,
+      bit 1 = B2C). Capture GET returned defaults: radon 100/150,
+      VOC 250/2000, CO₂ 800/1000, humidity 25/30/60/70.
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    template: [0x66, "{sub_command}"]
+    parameters:
+      sub_command: { type: "uint8", min: 0, max: 2 }
+
+  griffin_region:
+    description: >
+      RF region commands (not exercised in the capture): 0x76 = set region
+      null, 0x77 = set EU, 0x78 = set North America, 0x79 = get region.
+    characteristic: "b42e50d8-ade7-11e4-89d3-123b93f75cba"
+    value: [0x79]
+
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  security:
+    bonding: "optional"
+    pairing: "optional"
+    encryption: "optional"
+    authentication: "unknown"
+    notes: >
+      Standard BLE GATT connection — no mandatory bonding or pairing for
+      reading sensor data. HCI capture of a full vendor-app session
+      (airthings_2950_wave_capture.pcapng) shows no SMP traffic at all:
+      combined-data reads, DIS reads, and every ASRACP write (Griffin
+      command set, including clock set and UI settings) ran unauthenticated
+      over an unencrypted link. The 44-minute long capture (four app
+      sessions, including the full history readout) likewise contains zero
+      SMP traffic. Whether the legacy command-set frame
+      challenge-response path (AT+CHALLENGE, AT+CMD) gates any additional
+      operations remains unconfirmed — it was not exercised in the capture.
+
+  timing:
+    connect_delay_ms: 500
+    connect_timeout_ms: 10000
+    scan_timeout_s: 60
+    notes: >
+      Capture-observed cadence (Wave Gen 2, G-BLE-2.2.3): environment sensors
+      (temperature/humidity/ambient light) sample every 300 seconds; twelve
+      5-minute slots roll up into one stored hourly record (dataset
+      record_count advanced once per hour, slot counter 0-11 in dataset
+      info). For ~20 seconds after each 5-minute sample the advertisement
+      raises a flags bit (see identification.manufacturer_data), so a
+      passive scanner can wake on new data instead of polling. Radon is
+      exposed as 24 h / long-term averages and updates on the hourly tick.
+      Sensor read via BLE is real-time upon connection + notification enable.
+
+# Radon entities carry no device_class. Home Assistant has no radon class,
+# and the previous claim of `volatile_organic_compounds_parts` was actively
+# wrong: radon in Bq/m³ is a radioactivity concentration, not a chemical
+# concentration, and a class-driven consumer would band, convert or chart it
+# as VOC ppb. The unit plus `mdi:radioactive` say what it is.
+#
+# One logical reading appears once per variant-specific binding (same display
+# name, different `state_characteristic`, disjoint `variants`): the dedicated
+# radon characteristics live on the Gen 1 service only, while Wave Gen 2 and
+# Wave Plus report radon inside their model-specific combined packet. A
+# consumer keyed on discovered characteristics naturally picks the one binding
+# the connected unit actually has.
+#
+# Temperature and humidity use the same multi-binding shape, and the variant
+# scoping is the source of truth for which binding serves which model: the
+# combined-packet bindings carry the variants whose packet is decodable
+# (Gen 2 / Plus / Mini — the packet the vendor app itself reads, and the one
+# source verified against live traffic: 22.6 °C / 53.5 %RH on Wave Gen 2),
+# while the SIG environmental-sensing bindings (2A6E/2A6F, app-derived and
+# unobserved in capture) are scoped to the models with no decodable combined
+# packet — Wave Gen 1 (the vendor's own wave-reader reads exactly these) and
+# View Plus. Every variant resolves exactly one binding per reading; nothing
+# relies on an implicit "first match wins" rule. The combined bindings are
+# still listed first deliberately: a consumer keyed on discovered
+# characteristics rather than variants (this repo's mobile app) can meet
+# hardware exposing BOTH interfaces — the Mini documents the SIG
+# characteristics alongside its packet — and taking the first resolved
+# binding then reads the source the vendor's own tooling trusts.
+features:
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["ti_oad"]
+      transport: "ble"
+      image:
+        signing: "unknown"
+        source: "unknown"
+      enter:
+        how: "unknown"
+        notes: >
+          The OAD service is served by the running application in normal
+          operation, so no vendor command is needed to reach it. Whether the
+          image is received in place (TI off-chip OAD) or the device reboots
+          into a resident OAD image (on-chip) is not established. The
+          griffin_read_external_flash_image_version command reports a
+          separate external-flash image version, which suggests off-chip OAD
+          (the running app writes the new image to external flash and the
+          old one survives), but that is an inference.
+      dfu_mode:
+        notes: >
+          Not established. TI OAD has no standard update-mode name; with
+          off-chip OAD the device keeps its identity throughout.
+      services: ["f000ffc0-0451-4000-b000-000000000000"]
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        App-derived (static analysis of the vendor app); no update was
+        driven and the service was not exercised in either HCI capture. Characteristic roles
+        follow TI's OAD service documentation (ffc1 Image Identify, ffc2
+        Image Block, ffc5 Extended Control; ffc3 Image Count is deprecated
+        in BLE5-Stack).
 
 entities:
   - platform: "sensor"
     name: "Radon 24h Average"
-    device_class: "volatile_organic_compounds_parts"
+    icon: "mdi:radioactive"
     unit: "Bq/m³"
+    bands:
+      - {level: "good", below: 100}
+      - {level: "fair", above: 100, below: 150}
+      - {level: "poor", above: 150}
     state_characteristic: "b42e01aa-ade7-11e4-89d3-123b93f75cba"
-    variants: ["Wave (Gen 1)", "Wave Plus"]
+    variants: ["Wave (Gen 1)"]
+    notes: >
+      Previously also claimed for Wave Plus, but this characteristic lives on
+      the Gen 1 air sensor service (b42e1f6e) and was never confirmed on Plus
+      hardware — the vendor app reads Plus radon from the combined packet,
+      which the Wave Plus entity below now binds.
+
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: radon yellow/red
+      100/150 Bq/m³); the device reports its own thresholds, so a consumer
+      that can read them back should prefer the live values. Whether a
+      reading exactly at a threshold is yellow or red was not recorded; the
+      bands take the threshold as the first value of the worse level.
 
   - platform: "sensor"
     name: "Radon Long-Term Average"
-    device_class: "volatile_organic_compounds_parts"
+    icon: "mdi:radioactive"
     unit: "Bq/m³"
+    bands:
+      - {level: "good", below: 100}
+      - {level: "fair", above: 100, below: 150}
+      - {level: "poor", above: 150}
     state_characteristic: "b42e0a4c-ade7-11e4-89d3-123b93f75cba"
-    variants: ["Wave (Gen 1)", "Wave Plus"]
+    variants: ["Wave (Gen 1)"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: radon yellow/red
+      100/150 Bq/m³); the device reports its own thresholds, so a consumer
+      that can read them back should prefer the live values. Whether a
+      reading exactly at a threshold is yellow or red was not recorded; the
+      bands take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "Radon 1h Average"
+    icon: "mdi:radioactive"
+    unit: "Bq/m³"
+    state_characteristic: "b42e06dc-ade7-11e4-89d3-123b93f75cba"
+    variants: ["Wave (Gen 1)"]
+    notes: >
+      The Gen 1 service's third dedicated radon characteristic, previously
+      documented but bound to no entity. The hourly figure reacts a day
+      before the 24 h average does; Airthings' own banding (100/150 Bq/m³)
+      is defined on averages, so treat a brief spike here as a prompt to
+      watch the averages, not a verdict by itself.
+
+  - platform: "sensor"
+    name: "Radon 24h Average"
+    icon: "mdi:radioactive"
+    unit: "Bq/m³"
+    bands:
+      - {level: "good", below: 100}
+      - {level: "fair", above: 100, below: 150}
+      - {level: "poor", above: 150}
+    state_characteristic: "b42e4dcc-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "radon_24h_avg"
+    variants: ["Wave (Gen 2)"]
+    notes: >
+      Capture-verified field of the Wave Gen 2 combined packet.
+
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: radon yellow/red
+      100/150 Bq/m³); the device reports its own thresholds, so a consumer
+      that can read them back should prefer the live values. Whether a
+      reading exactly at a threshold is yellow or red was not recorded; the
+      bands take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "Radon Long-Term Average"
+    icon: "mdi:radioactive"
+    unit: "Bq/m³"
+    bands:
+      - {level: "good", below: 100}
+      - {level: "fair", above: 100, below: 150}
+      - {level: "poor", above: 150}
+    state_characteristic: "b42e4dcc-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "radon_longterm_avg"
+    variants: ["Wave (Gen 2)"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: radon yellow/red
+      100/150 Bq/m³); the device reports its own thresholds, so a consumer
+      that can read them back should prefer the live values. Whether a
+      reading exactly at a threshold is yellow or red was not recorded; the
+      bands take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "Radon 24h Average"
+    icon: "mdi:radioactive"
+    unit: "Bq/m³"
+    bands:
+      - {level: "good", below: 100}
+      - {level: "fair", above: 100, below: 150}
+      - {level: "poor", above: 150}
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "radon_24h_avg"
+    variants: ["Wave Plus"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: radon yellow/red
+      100/150 Bq/m³); the device reports its own thresholds, so a consumer
+      that can read them back should prefer the live values. Whether a
+      reading exactly at a threshold is yellow or red was not recorded; the
+      bands take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "Radon Long-Term Average"
+    icon: "mdi:radioactive"
+    unit: "Bq/m³"
+    bands:
+      - {level: "good", below: 100}
+      - {level: "fair", above: 100, below: 150}
+      - {level: "poor", above: 150}
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "radon_longterm_avg"
+    variants: ["Wave Plus"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: radon yellow/red
+      100/150 Bq/m³); the device reports its own thresholds, so a consumer
+      that can read them back should prefer the live values. Whether a
+      reading exactly at a threshold is yellow or red was not recorded; the
+      bands take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "CO₂"
+    device_class: "carbon_dioxide"
+    unit: "ppm"
+    bands:
+      - {level: "good", below: 800}
+      - {level: "fair", above: 800, below: 1000}
+      - {level: "poor", above: 1000}
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "co2"
+    variants: ["Wave Plus"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: CO₂ yellow/red 800/1000
+      ppm); the device reports its own thresholds, so a consumer that can
+      read them back should prefer the live values. Whether a reading
+      exactly at a threshold is yellow or red was not recorded; the bands
+      take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "VOC"
+    device_class: "volatile_organic_compounds_parts"
+    unit: "ppb"
+    bands:
+      - {level: "good", below: 250}
+      - {level: "fair", above: 250, below: 2000}
+      - {level: "poor", above: 2000}
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "voc"
+    variants: ["Wave Plus"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: VOC yellow/red 250/2000
+      ppb); the device reports its own thresholds, so a consumer that can
+      read them back should prefer the live values. Whether a reading
+      exactly at a threshold is yellow or red was not recorded; the bands
+      take the threshold as the first value of the worse level.
+
+  - platform: "sensor"
+    name: "VOC"
+    device_class: "volatile_organic_compounds_parts"
+    unit: "ppb"
+    bands:
+      - {level: "good", below: 250}
+      - {level: "fair", above: 250, below: 2000}
+      - {level: "poor", above: 2000}
+    state_characteristic: "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "voc"
+    variants: ["Wave Mini"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: VOC yellow/red 250/2000
+      ppb); the device reports its own thresholds, so a consumer that can
+      read them back should prefer the live values. Whether a reading
+      exactly at a threshold is yellow or red was not recorded; the bands
+      take the threshold as the first value of the worse level.
 
   - platform: "sensor"
     name: "Temperature"
     device_class: "temperature"
-    unit: "°C"
+    unit: "C"
+    state_characteristic: "b42e4dcc-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "temperature"
+    variants: ["Wave (Gen 2)"]
+    notes: >
+      Combined-packet field, capture-verified (22.57-22.66 °C tracking the
+      vendor app's own reading). Ordered before the SIG characteristic —
+      see the comment above the entities block.
+
+  - platform: "sensor"
+    name: "Temperature"
+    device_class: "temperature"
+    unit: "C"
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "temperature"
+    variants: ["Wave Plus"]
+
+  - platform: "sensor"
+    name: "Temperature"
+    device_class: "temperature"
+    unit: "C"
+    state_characteristic: "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "temperature"
+    variants: ["Wave Mini"]
+    notes: >
+      The Mini's combined packet is centikelvin; the format block's
+      scale 0.01 + value_offset -273.15 already produce °C, and this entity
+      restates only the display unit. The vendor's wavemini-reader decodes
+      current values exclusively from this packet.
+
+  - platform: "sensor"
+    name: "Temperature"
+    device_class: "temperature"
+    unit: "C"
     state_characteristic: "00002a6e-0000-1000-8000-00805f9b34fb"
+    variants: ["Wave (Gen 1)", "View Plus"]
+    notes: >
+      SIG-characteristic binding, scoped to the models with no decodable
+      combined packet: Gen 1 (the vendor's wave-reader reads exactly this;
+      its combined characteristic has no recovered format) and View Plus
+      (no model-specific characteristics recovered at all). Unscoped, this
+      entity applied to every variant and doubled the reading beside the
+      combined-packet bindings above. App-derived; unobserved in capture.
 
   - platform: "sensor"
     name: "Humidity"
     device_class: "humidity"
     unit: "%"
+    bands:
+      - {level: "poor", below: 25}
+      - {level: "fair", above: 25, below: 30}
+      - {level: "good", above: 30, below: 60}
+      - {level: "fair", above: 60, below: 70}
+      - {level: "poor", above: 70}
+    state_characteristic: "b42e4dcc-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "humidity"
+    variants: ["Wave (Gen 2)"]
+    notes: >
+      Combined-packet field, capture-verified (107 raw = 53.5 %RH at the
+      packet's 0.5 %RH per count). Ordered before the SIG characteristic —
+      see the comment above the entities block.
+
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: humidity lower
+      red/yellow 25/30, upper yellow/red 60/70 %RH); the device reports its
+      own thresholds, so a consumer that can read them back should prefer
+      the live values. Whether a reading exactly at a threshold is yellow or
+      red was not recorded; the bands take the threshold as the first value
+      of the worse level.
+
+  - platform: "sensor"
+    name: "Humidity"
+    device_class: "humidity"
+    unit: "%"
+    bands:
+      - {level: "poor", below: 25}
+      - {level: "fair", above: 25, below: 30}
+      - {level: "good", above: 30, below: 60}
+      - {level: "fair", above: 60, below: 70}
+      - {level: "poor", above: 70}
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "humidity"
+    variants: ["Wave Plus"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: humidity lower
+      red/yellow 25/30, upper yellow/red 60/70 %RH); the device reports its
+      own thresholds, so a consumer that can read them back should prefer
+      the live values. Whether a reading exactly at a threshold is yellow or
+      red was not recorded; the bands take the threshold as the first value
+      of the worse level.
+
+  - platform: "sensor"
+    name: "Humidity"
+    device_class: "humidity"
+    unit: "%"
+    bands:
+      - {level: "poor", below: 25}
+      - {level: "fair", above: 25, below: 30}
+      - {level: "good", above: 30, below: 60}
+      - {level: "fair", above: 60, below: 70}
+      - {level: "poor", above: 70}
+    state_characteristic: "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "humidity"
+    variants: ["Wave Mini"]
+    notes: >
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: humidity lower
+      red/yellow 25/30, upper yellow/red 60/70 %RH); the device reports its
+      own thresholds, so a consumer that can read them back should prefer
+      the live values. Whether a reading exactly at a threshold is yellow or
+      red was not recorded; the bands take the threshold as the first value
+      of the worse level.
+
+  - platform: "sensor"
+    name: "Humidity"
+    device_class: "humidity"
+    unit: "%"
+    bands:
+      - {level: "poor", below: 25}
+      - {level: "fair", above: 25, below: 30}
+      - {level: "good", above: 30, below: 60}
+      - {level: "fair", above: 60, below: 70}
+      - {level: "poor", above: 70}
     state_characteristic: "00002a6f-0000-1000-8000-00805f9b34fb"
+    variants: ["Wave (Gen 1)", "View Plus"]
+    notes: >
+      SIG-characteristic binding, scoped to the models with no decodable
+      combined packet — same reasoning as the temperature entity above.
+
+      Bands are Airthings' shipped defaults as read back from a Wave Gen 2's
+      UI-settings GET (commands.griffin_ui_settings: humidity lower
+      red/yellow 25/30, upper yellow/red 60/70 %RH); the device reports its
+      own thresholds, so a consumer that can read them back should prefer
+      the live values. Whether a reading exactly at a threshold is yellow or
+      red was not recorded; the bands take the threshold as the first value
+      of the worse level.
 
   - platform: "sensor"
     name: "Pressure"
@@ -632,10 +1743,69 @@ entities:
     unit: "hPa"
     state_characteristic: "00002a6d-0000-1000-8000-00805f9b34fb"
     variants: ["Wave Plus"]
-    transform: "value / 100.0"
+
+  - platform: "sensor"
+    name: "Pressure"
+    device_class: "atmospheric_pressure"
+    unit: "hPa"
+    state_characteristic: "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "pressure"
+    variants: ["Wave Mini"]
+    notes: >
+      The Mini is not documented to expose the standard pressure
+      characteristic (2A6D); its combined packet is the only known source.
+
+  - platform: "sensor"
+    name: "Dew Point"
+    device_class: "temperature"
+    icon: "mdi:water-thermometer"
+    unit: "C"
+    state_characteristic: "00002a7b-0000-1000-8000-00805f9b34fb"
+    variants: ["Wave Plus"]
+
+  # Ambient light is a real sensor on every Wave — it drives the ring's
+  # auto-brightness and is capture-verified live data (11-17 indoors on
+  # Wave Gen 2) — but it reports unitless raw counts (0-255). No
+  # `illuminance` device class: that class means lux, and claiming it would
+  # invite consumers to chart counts as lux. The raw level is still worth a
+  # tile: 0 vs 200 answers "is that room dark right now".
+  - platform: "sensor"
+    name: "Ambient Light"
+    icon: "mdi:brightness-5"
+    state_characteristic: "b42e4dcc-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "ambient_light"
+    variants: ["Wave (Gen 2)"]
+
+  - platform: "sensor"
+    name: "Ambient Light"
+    icon: "mdi:brightness-5"
+    state_characteristic: "b42e2a68-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "ambient_light"
+    variants: ["Wave Plus"]
+
+  - platform: "sensor"
+    name: "Ambient Light"
+    icon: "mdi:brightness-5"
+    state_characteristic: "b42e3b98-ade7-11e4-89d3-123b93f75cba"
+    state_mapping:
+      value: "ambient_light"
+    variants: ["Wave Mini"]
+    notes: >
+      On the Mini the light byte sits at offset 0 of the combined packet,
+      not offset 2 — see the format block's note on the two vendor decoders.
 
   - platform: "sensor"
     name: "Battery"
     device_class: "battery"
     unit: "%"
     state_characteristic: "00002a19-0000-1000-8000-00805f9b34fb"
+
+helpful_urls:
+  - title: "Airthings Wave Plus user manual (PDF)"
+    url: "https://www.airthings.com/hubfs/Website/Manuals/Wave%20Plus/Wave-Plus-manual-ENG.pdf?hsLang=en-ca"
+    kind: "manual"
+    description: >
+      Vendor manual for the Wave Plus. Confirms the family has no reset control and that pairing is an in-app step.

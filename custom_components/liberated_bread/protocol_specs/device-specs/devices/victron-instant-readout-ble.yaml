@@ -1,0 +1,311 @@
+# Victron "Instant Readout" BLE — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; clean-room — derived facts only):
+#   - Victron's own published "Extra Manufacturer Data" spec (community archive).
+#   - keshavdv/victron-ble (Unlicense) — the reference decoder.
+
+device:
+  name: "Victron Energy Instant Readout (BLE broadcast)"
+  manufacturer: "Victron Energy"
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The record header, AES-CTR
+      scheme, record-type table and Solar Charger / Battery Monitor field
+      layouts are from Victron's own published spec and keshavdv/victron-ble.
+  protocol: "ble"
+  category: "energy"
+  pictogram: "power-station"
+  notes: >
+    Victron's "Instant Readout" is a read-only BLE telemetry broadcast that most
+    modern Victron products emit — SmartSolar MPPT chargers, BMV/SmartShunt
+    battery monitors, Phoenix inverters, Orion DC/DC, SmartLithium batteries,
+    Lynx BMS, Multi RS, VE.Bus and DC energy meters. Unusually, Victron itself
+    PUBLISHED the advertisement format. There is no connection and no cloud: a
+    scanner reads the manufacturer-data advertisement and decrypts it with the
+    per-device 128-bit key the owner extracts once from the VictronConnect app.
+
+    ADVERTISEMENT: BLE manufacturer data, company id 0x02E1 (737). The Instant
+    Readout container (byte offsets after the company id, per keshavdv/victron-ble)
+    is: bytes 0-1 a fixed prefix (manufacturer record type 0x10); bytes 2-3 the
+    model id (u16 LE); byte 4 the record/readout type (see RECORD TYPES); bytes
+    5-6 the AES-CTR IV/nonce (u16 LE); byte 7 the first byte of the encryption key
+    (a key-check byte, so a receiver can detect a stale key); bytes 8+ the AES-CTR
+    ciphertext. Encryption: AES-CTR, 128-bit key; the nonce is the 2-byte IV at
+    bytes 5-6; the CTR counter is MSB and starts at 0. A record of <=16 bytes
+    needs one AES counter operation; a 17-20 byte record (possible on nRF
+    devices) needs a second counter block. Do not truncate after one block or
+    reverse the documented counter. Changing the Bluetooth PIN rotates the key.
+
+    RECORD TYPES (the byte-4 readout type, NOT byte 0): 0x01 Solar Charger,
+    0x02 Battery Monitor, 0x03 Inverter, 0x04 DC/DC, 0x05 SmartLithium, 0x06
+    Inverter RS, 0x08 AC Charger, 0x09 Smart Battery Protect, 0x0A Lynx BMS,
+    0x0B Multi RS, 0x0C VE.Bus, 0x0D DC Energy Meter. Records may be extended but
+    never re-ordered; parsers must length-check every field and apply only the
+    documented per-field sentinels. Alarm-reason and AUX all-ones values can be
+    valid data, not blanket NA markers.
+
+    NOTE: the telemetry is entirely in the advertisement — no GATT connection is
+    used. The `services` block below lists only the standard BLE Generic Access
+    present on the device; the real content is in payload_formats.
+
+  openness:
+    status: "documented_api"
+    reverse_engineered: false
+    source_code: "https://github.com/keshavdv/victron-ble"
+    upstream_docs:
+      - url: "https://communityarchive.victronenergy.com/questions/93919/victron-bluetooth-ble-protocol-publication.html"
+        title: "Victron — BLE protocol publication announcement"
+        covers: "Victron's own announcement and the 'Extra Manufacturer Data' advertisement format."
+    notes: >
+      Victron published the advertisement format on its wiki/community forum;
+      nothing here was reverse-engineered. keshavdv/victron-ble is the reference
+      decoder. The per-device key must still be read out of the VictronConnect
+      app (device settings -> Product Info).
+
+  identification:
+    manufacturer_data:
+      company_id: 737
+      company_id_hex: "0x02E1"
+      description: >
+        Victron Energy. Instant Readout advertisements carry record type 0x10 as
+        the first payload byte. The victron-ble decoder filters on company id
+        0x02E1; the record body is AES-CTR encrypted with the per-device key.
+
+  discovery:
+    methods:
+      - type: "ble_scan"
+        ble:
+          manufacturer_data:
+            company_id: 737
+            description: "Victron Energy (0x02E1); Instant Readout payloads begin with record type 0x10."
+        notes: >
+          Passive scan: match company id 0x02E1 and a leading 0x10 record byte,
+          then AES-CTR-decrypt the record with the device key. No connection.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "high"
+    notes: >
+      Nothing to provision on the wire: pair/bond in VictronConnect once and read
+      the per-device advertisement key out of the app (Product Info -> Instant
+      Readout details). After that any scanner decodes the broadcasts. Changing
+      the Bluetooth PIN rotates the key.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          Passive: scan for company id 0x02E1, AES-CTR-decrypt the record with
+          the per-device key. The key is a one-time extraction from
+          VictronConnect, not a wire step.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "In VictronConnect, open the device's Product Info and copy the Instant Readout advertisement key."
+            actor: "user"
+          - action: "Scan for company id 0x02E1 and decrypt the record with that key."
+            actor: "client"
+            expect: "Fields decode per payload_formats for the record type."
+    factory_reset:
+      applicable: true
+      confidence: medium
+      effect: >
+        Returns the product's own configuration to defaults; on a solar charger
+        that means it re-runs automatic voltage detection at the next power-up.
+        It is not an advertisement-level operation — but changing the unit's
+        Bluetooth PIN, which is a separate action, rotates the encryption key
+        and invalidates any Instant Readout key already extracted.
+      description: >
+        The reset is driven from VictronConnect rather than from a button, and
+        the second step is the one people miss: the unit has to lose power
+        within ten seconds of the command or the reset does not take. Vendor
+        troubleshooting reaches for this after a firmware update fails to clear
+        a fault, so it tends to be run by someone already frustrated and
+        skipping steps.
+      procedures:
+        - name: "Reset to defaults from VictronConnect, then remove power"
+          glyph: "generic/on-screen-menu.svg"
+          verified: false
+          basis: >
+            Victron's SmartSolar MPPT 75/10 to 100/20 manual, which gives this
+            sequence in its troubleshooting section.
+          power_state: "on"
+          steps:
+            - action: "Open the product's settings page in VictronConnect."
+              actor: "user"
+            - action: "Open the menu behind the three vertical dots in the upper right and choose \"Reset to defaults\"."
+              actor: "user"
+            - action: "Un-power the unit within ten seconds."
+              actor: "user"
+              timeout_seconds: 10
+              expect: "At the next power-up the charger performs its initial automatic voltage detection."
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: >
+        No network membership. Reading is passive; a PIN change requires
+        re-extracting the key.
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device:
+        - "Per-device AES-CTR advertisement key (rotated on Bluetooth PIN change)"
+      issued_to_client:
+        - "The advertisement key (read once from VictronConnect)"
+      notes: >
+        The advertisement is encrypted with a per-device key; anyone in range
+        with the key can read the telemetry. No control is possible over this
+        surface — it is read-only.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    notes: >
+      The Instant Readout path never connects: a scanner reads the
+      advertisement and decrypts it. The one-time pairing in VictronConnect
+      that the owner does to read out the per-device key is an app-side step
+      on their own hardware, not a wire requirement on the reader — and it is
+      worth distinguishing, because a client that waits to bond before
+      decoding broadcasts will wait forever. Changing the unit's Bluetooth PIN
+      rotates the key, which is the one way that app-side pairing state
+      reaches this path.
+    enter_pairing_mode:
+      required: false
+services:
+  - uuid: "00001800-0000-1000-8000-00805f9b34fb"
+    name: "Generic Access (standard)"
+    notes: >
+      Standard BLE Generic Access, listed only to record a connectable surface.
+      Instant Readout telemetry does NOT use GATT — it is entirely in the
+      manufacturer advertisement decoded in payload_formats below. VictronConnect
+      itself uses a separate vendor GATT not documented here.
+    characteristics:
+      - uuid: "00002a00-0000-1000-8000-00805f9b34fb"
+        name: "Device Name"
+        properties: ["read"]
+        notes: "Standard device-name characteristic."
+
+payload_formats:
+  solar_charger_0x01:
+    description: >
+      Record type 0x01 (SmartSolar MPPT). The decrypted body is an LSB-first
+      bitstream, not byte-aligned integers; bit_offset is relative to its first
+      bit. Test the exact all-ones sentinel BEFORE any signed extension.
+    bit_order: "lsb_first"
+    fields:
+      - name: "device_state"
+        bit_offset: 0
+        description: "8-bit charger state; raw 0xFF = unavailable."
+      - name: "charger_error"
+        bit_offset: 8
+        description: "8-bit charger error code; raw 0xFF = unavailable."
+      - name: "battery_voltage"
+        bit_offset: 16
+        unit: "V"
+        scale: 0.01
+        description: "16-bit SIGNED, 0.01 V; raw 0x7FFF = unavailable before sign extension."
+      - name: "battery_current"
+        bit_offset: 32
+        unit: "A"
+        scale: 0.1
+        description: "16-bit signed, 0.1 A; raw 0x7FFF = unavailable before sign extension."
+      - name: "yield_today"
+        bit_offset: 48
+        unit: "kWh"
+        scale: 0.01
+        description: "16-bit unsigned, 0.01 kWh; raw 0xFFFF = unavailable."
+      - name: "pv_power"
+        bit_offset: 64
+        unit: "W"
+        scale: 1
+        description: "16-bit unsigned, 1 W; raw 0xFFFF = unavailable."
+      - name: "load_current"
+        bit_offset: 80
+        unit: "A"
+        scale: 0.1
+        description: "9-bit unsigned, 0.1 A; raw 0x1FF = unavailable."
+  battery_monitor_0x02:
+    description: >
+      Record type 0x02 (BMV / SmartShunt), an LSB-first bitstream. bit_offset is
+      relative to the decrypted body's first bit. Check only the sentinels named
+      on individual fields, before sign extension or negation; all-ones is NOT a
+      blanket NA rule for alarm_reason or aux_input.
+    bit_order: "lsb_first"
+    fields:
+      - name: "time_to_go"
+        bit_offset: 0
+        unit: "min"
+        scale: 1
+        description: "16-bit unsigned minutes; raw 0xFFFF = unavailable."
+      - name: "battery_voltage"
+        bit_offset: 16
+        unit: "V"
+        scale: 0.01
+        description: "16-bit SIGNED, 0.01 V; raw 0x7FFF = unavailable before sign extension."
+      - name: "alarm_reason"
+        bit_offset: 32
+        description: "16-bit alarm bitmask; raw 0xFFFF is a valid full bitmask, NOT an unavailable sentinel."
+      - name: "aux_input"
+        bit_offset: 48
+        description: "16-bit AUX value interpreted by aux_input_type. Raw 0xFFFF is valid input, not a universal unavailable sentinel."
+      - name: "aux_input_type"
+        bit_offset: 64
+        description: "2-bit selector: 0 starter voltage (signed int16 * 0.01 V), 1 midpoint voltage (unsigned * 0.01 V), 2 temperature (unsigned * 0.01 K; subtract 273.15 for C), 3 no AUX / ignore aux_input."
+      - name: "battery_current"
+        bit_offset: 66
+        unit: "A"
+        scale: 0.001
+        description: "22-bit SIGNED, 0.001 A; raw 0x3FFFFF = unavailable before 22-bit sign extension."
+      - name: "consumed_ah"
+        bit_offset: 88
+        unit: "Ah"
+        scale: 0.1
+        description: "20-bit UNSIGNED, then negate the scaled value; raw 0xFFFFF = unavailable before negation."
+      - name: "state_of_charge"
+        bit_offset: 108
+        unit: "%"
+        scale: 0.1
+        description: "10-bit UNSIGNED, 0.1 %; raw 0x3FF = unavailable."
+    example: "34 12 50 fb ff ff ff ff 02 77 f8 39 30 c0 36"
+    parse_rules:
+      - "Read the fields in order. aux_input_type occupies bits 64-65, so battery_current starts at bit 66, consumed_ah at bit 88, and state_of_charge at bit 108; these offsets are deliberately not byte-aligned."
+      - "The example decodes to time_to_go 4660 min, voltage -12.00 V, alarm 0xFFFF (valid full mask), AUX 0xFFFF, selector 2 temperature 655.35 K = 382.20 C, current -123.456 A, consumed -1234.5 Ah and SOC 87.6 %. No alarm or AUX sentinel is applied."
+      - "With aux_input_type 3, report no AUX value rather than decoding or applying a sentinel to aux_input. With selector 0, sign-extend the AUX starter value before multiplying by 0.01 V; selectors 1 and 2 are unsigned."
+
+entities:
+  - platform: "sensor"
+    name: "Battery Voltage"
+    device_class: "voltage"
+    unit: "V"
+    notes: "From the Solar Charger / Battery Monitor record (0.01 V)."
+  - platform: "sensor"
+    name: "PV Power"
+    device_class: "power"
+    unit: "W"
+    notes: "Solar Charger record (1 W)."
+  - platform: "sensor"
+    name: "State of Charge"
+    device_class: "battery"
+    unit: "%"
+    notes: "Battery Monitor record (0.1 %)."
+
+helpful_urls:
+  - title: "Victron — BLE protocol publication (community archive)"
+    url: "https://communityarchive.victronenergy.com/questions/93919/victron-bluetooth-ble-protocol-publication.html"
+    description: "Victron's own announcement of the published advertisement format."
+  - title: "keshavdv/victron-ble"
+    url: "https://github.com/keshavdv/victron-ble"
+    description: "Reference decoder (company id 0x02E1, AES-CTR, record types and field layouts)."
+  - title: "Victron SmartSolar MPPT 75/10 to 100/20 manual (PDF, vendor-hosted)"
+    url: "https://www.victronenergy.com/upload/documents/Manual_SmartSolar_MPPT_75-10_up_to_100-20/29694-MPPT_solar_charger_manual-pdf.pdf"
+    kind: "manual"
+    description: >
+      Vendor manual for the charger family in this spec's research, including the reset-to-defaults sequence and its ten-second power-off window.

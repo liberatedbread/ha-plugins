@@ -2,73 +2,165 @@ device:
   name: Divoom Pixoo WiFi
   manufacturer: Divoom
   manufacturer_status: active
+  testing:
+    status: untested
   protocol: wifi
-  model: pixoo64_wifi
+  category: display
+  category_hierarchy: ["display", "led_matrix"]
   notes: "WiFi-connected RGB LED pixel-matrix display. Displays static images, animations\
     \ (GIF-like), scrolling text, clock faces, EQ visualizer, and cloud gallery content.\
     \ Cloud-mediated device discovery: the device registers itself with Divoom's servers;\
     \ the app fetches the device IP from the cloud API, then communicates locally\
     \ via HTTP on port 9000.\nPIXEL ENCODING: Multiple encoding types identified by\
-    \ a leading type byte (see pixel_encodings section). 16x16 uses raw/LZO/ZSTD.\
-    \ 64x64 and 128x128 use NDK compression (PixelEncode64/PixelEncode128) — exact\
-    \ algorithm not in decompiled Java. Live capture needed to document.\nCOMMUNICATION:\
+    \ a leading type byte (see pixel_encodings section). 16x16 uses raw or AES-128-CBC\
+    \ (hardcoded key — obfuscation, not compression). 64x64 uses per-frame LZO (type\
+    \ 25), NDK PixelEncode64 (type 26) or ZSTD (type 37); 128x128 uses NDK\
+    \ PixelEncode128 — the NDK algorithm lives in a bundled native library, not\
+    \ in the app's Java.\nCOMMUNICATION:\
     \ Three channels in priority order:\n  1. Local HTTP (same LAN) → POST http://<ip>:9000/divoom_api\n\
-    \  2. MQTT (same LAN, fallback) → topics not fully analyzed\n  3. Remote (cloud\
-    \ relay) → POST to Divoom cloud, device polls\n\nDEVICE TYPES: Pixoo64 (64x64),\
+    \  2. MQTT (same LAN, fallback) → the PHONE hosts the broker: the app embeds\
+    \ an MQTT server plus a paho client to tcp://127.0.0.1:1883, and the device\
+    \ connects to it (per the app's MQTT request layer; firmware contains\
+    \ app-MQTT client strings).\
+    \ Topics not fully analyzed.\n  3. Remote (cloud\
+    \ relay) → POST to Divoom cloud, device polls\n\nError semantics: local :9000\
+    \ responses return HTTP 200 even on rejection, with a non-zero error_code\
+    \ field in the JSON body (ztomer/divoom_lib divoomd/src/lan.rs).\n\nCloud hosts:\
+    \ the app uses https://appin.divoom-gz.com; sibling host https://app.divoom-gz.com\
+    \ is also live and used by Divoom's own docs and community clients (r12f/divoom).\
+    \ Firmware metadata is available unauthenticated: POST app.divoom-gz.com/Device/GetUpdateFileList\
+    \ (HardwareList) then Device/GetUpdateFileV3 (Hardware) returns FileId/Version/SHA-1;\
+    \ files are served from f.divoom-gz.com.\n\nThe device also exposes Divoom's\
+    \ official documented third-party local API at POST http://<ip>:80/post (no\
+    \ LocalToken; docs at docin.divoom-gz.com) — see http_endpoints.\n\nDEVICE TYPES: Pixoo64 (64x64),\
     \ Pixoo16 (16x16), Pixoo Max, Pixoo VJ, LCD 5-panel WiFi, and photo frame variants.\
     \ Pixel matrix dimensions and supported encoding formats vary by model.\nEVIDENCE\
-    \ MAP:\n  HttpCommand.java — all API command paths and cloud server URLs\n  OkHttpUtils.java:264-271\
-    \ — local HTTP endpoint construction\n  W2/c.java — pixel encoding types, headers,\
-    \ compression\n  BaseRequestJson.java — JSON request envelope format\n  DeviceGetListResponse.java\
-    \ — device list structure (IP, token, type)\n  Constant.java — device name prefixes,\
-    \ supported models\n  DeviceFunction.java — device type enum, feature flags\n\
-    \  DesignSendModel.java — send priority, HTTP/MQTT/Remote flow\n\n\nDiscovery:\
-    \ No local discovery protocol (no UDP broadcast, mDNS, or BLE scan). Device registers\
-    \ with Divoom cloud; app queries Device/GetListV2 to get device IP and metadata.\n"
+    \ MAP (all from static analysis of the vendor app):\n  command table — all API\
+    \ command paths and cloud server URLs\n  HTTP client — local endpoint\
+    \ construction\n  pixel encoder — encoding types, headers, compression\n  request\
+    \ envelope — JSON request format\n  device-list response — device list structure\
+    \ (IP, token, type)\n  constants — device name prefixes, supported models\n  device\
+    \ function enum — device types, feature flags\n  send model — send priority,\
+    \ HTTP/MQTT/Remote flow\n\n\nDiscovery:\
+    \ No local LAN discovery protocol (no UDP broadcast or mDNS); the only advertisement is the setup-time BLE name, see device.discovery. Device registers\
+    \ with Divoom cloud; app queries Device/GetListV2 to get device IP and metadata.\
+    \ Divoom's own third-party docs also offer a cloud LAN-discovery endpoint,\
+    \ POST https://app.divoom-gz.com/Device/ReturnSameLANDevice, which returns\
+    \ same-LAN devices (name, id, IP, MAC) — a documented alternative to GetListV2\
+    \ (still cloud-dependent).\n"
   identification:
-    local_name_prefix: Pixoo16-WiFi,Pixoo16WiFi,Pixoo64,Di-Da
-    local_name_contains:
-    - PixooLCDWIFI
+    # Bluetooth local names the vendor app's scanner filters on. They are
+    # what a BLE scanner sees while a Pixoo is being provisioned (see
+    # discovery); a Pixoo already on Wi-Fi has no scan-time signal at all.
+    local_name_prefixes:
+    - Pixoo16-WiFi
+    - Pixoo16WiFi
+    - Pixoo64
+    - Di-Da
+    default_port: 80
+    notes: >
+      The name prefixes are the vendor app's Bluetooth-scan constants for the
+      Wi-Fi Pixoo models (Pixoo16-WiFi / Pixoo16WiFi for the 16x16, Pixoo64 /
+      Di-Da for the 64x64); the LCD-panel model advertises a name containing
+      "PixooLCDWIFI", which is a substring rather than a prefix and so lives
+      only in the discovery matcher. Port 80 carries Divoom's documented
+      local API that the commands below use; port 9000 is the app's
+      token-gated channel, and either open port is a LAN-side fact a
+      consumer can probe for.
+  discovery:
+    methods:
+    - type: ble_scan
+      ble:
+        local_name:
+          match: prefix
+          values:
+          - Pixoo16-WiFi
+          - Pixoo16WiFi
+          - Pixoo64
+          - Di-Da
+      notes: >
+        Setup-time advertisement only. The Pixoo advertises these names over
+        Bluetooth while it is being provisioned onto Wi-Fi -- the vendor
+        app's Bluetooth scanner filters on exactly this prefix list, and
+        Divoom's own setup guide says the Pixoo-64 II uses Bluetooth for
+        initial setup. Once the display is on Wi-Fi there is no local
+        discovery of any kind -- no UDP broadcast, no mDNS -- and the vendor
+        app learns the LAN address from Divoom's cloud device-list API before
+        talking to port 9000 directly. A consumer without the cloud has to
+        be given the address, or find the display by probing port 9000
+        across the subnet.
+    - type: ble_scan
+      ble:
+        local_name:
+          match: contains
+          value: PixooLCDWIFI
+      notes: >
+        The five-panel LCD model, matched by substring because the app does
+        (its constant is a startsWith on the model token inside a longer
+        name). Same setup-time-only caveat as above.
+    identity:
+      stable_keys:
+      - address
+      display: local_name
+      notes: >
+        The Bluetooth address is only seen during setup. After provisioning
+        the display is addressed by the LAN IP and DeviceId the cloud
+        device-list returns; neither is visible to a scanner.
+    static_ip_required: false
   setup:
     required: true
-    confidence: high
-    notes: 'The Pixoo must be provisioned onto WiFi via the Divoom app (BLE or Bluetooth-assisted).
-      Once on WiFi, it registers with Divoom cloud. A replacement controller must
-      also authenticate with Divoom cloud (UserLogin) to obtain Token/UserId, then
-      call Device/GetListV2 to discover the device and its LocalToken. The LocalToken
-      is required for all local HTTP commands.
-
-      '
+    # Medium, not high: device.testing is untested, and no open implementation
+    # or vendor document covers the Bluetooth-assisted WiFi provisioning leg —
+    # only the vendor app does it. The cloud and local legs below come from
+    # Divoom's published API and community clients that have not been
+    # replayed here.
+    confidence: medium
+    notes: >
+      Provision the Pixoo onto WiFi with the Divoom app's Bluetooth-assisted
+      flow. Once it has a LAN address, this spec's documented port-80 `/post`
+      commands need no cloud login, UserId/Token or LocalToken. Those
+      credentials belong to the separate app channel on port 9000
+      (`/divoom_api`): the app obtains the address and LocalToken from
+      Device/GetListV2. Do not make the app channel's token a prerequisite
+      for ongoing `/post` control.
     methods:
     - type: cloud_account
       verified: false
-      description: '1. Authenticate with Divoom cloud (UserLogin) to get Token + UserId.
-        2. Call Device/GetListV2 to get device IP and LocalToken. 3. Send commands
-        to http://<device_ip>:9000/divoom_api with LocalToken.
-
-        '
+      description: >
+        Complete the vendor app's Bluetooth-assisted WiFi provisioning. Only
+        the optional port-9000 app channel then needs cloud authentication:
+        UserLogin supplies UserId/Token, and Device/GetListV2 supplies the
+        device address and LocalToken. A controller using the documented
+        port-80 `/post` API needs only the device address.
+      cloud:
+        provider: Divoom
+        local_alternative: >
+          Yes for ongoing control through the documented port-80 `/post` API:
+          once provisioned and given the device address, power and brightness
+          commands need no cloud round-trip and no LocalToken. The app's
+          port-9000 `/divoom_api` channel is different and does need the
+          cloud-obtained LocalToken; cache it if using that channel. Initial
+          WiFi provisioning remains Bluetooth-assisted through the vendor app,
+          and cloud device discovery still requires the vendor service.
       steps:
-      - action: Authenticate with Divoom cloud API to obtain UserId and Token.
+      - action: Complete Bluetooth-assisted WiFi provisioning in the Divoom app.
+        actor: user
+        expect: The display joins the LAN and answers the documented port-80 /post API.
+      - action: For the documented local API, address JSON POSTs to http://<device_ip>:80/post without a LocalToken.
         actor: client
         request:
           protocol: http
-          url: https://appin.divoom-gz.com/UserLogin
-      - action: Call Device/GetListV2 to discover device IP and LocalToken.
+          url: http://{device_ip}:80/post
+      - action: Only when using the separate port-9000 app channel, authenticate with UserLogin and call Device/GetListV2 for the LocalToken.
         actor: client
         request:
           protocol: http
           url: https://appin.divoom-gz.com/Device/GetListV2
-      - action: Send JSON commands to http://<DevicePrivateIP>:9000/divoom_api.
-        actor: client
-        request:
-          protocol: http
-          url: http://{DevicePrivateIP}:9000/divoom_api
     factory_reset:
       confidence: medium
-      effect: 'Clears WiFi credentials and cloud binding. Device returns to provisioning
-        mode (advertises Bluetooth for setup).
-
-        '
+      effect: >
+        Clears WiFi credentials and cloud binding. The device returns to
+        provisioning mode and advertises Bluetooth for setup.
       procedures:
       - name: Button reset
         steps:
@@ -82,10 +174,11 @@ device:
     rejoin:
       in_place_supported: true
       requires_factory_reset: false
-      notes: 'Device stays connected to WiFi. A new controller just needs cloud auth
-        + Device/GetListV2 to get the current LocalToken. No pairing or bonding required.
-
-        '
+      notes: >
+        The device stays on WiFi and no pairing or bonding is needed. A new
+        controller using `/post` needs only the current LAN address. Cloud
+        auth plus Device/GetListV2 is needed only to obtain or refresh the
+        separate port-9000 channel's LocalToken.
     credentials:
       wifi_passphrase_protection: unknown
       stored_on_device:
@@ -93,18 +186,53 @@ device:
       - WiFi passphrase
       issued_to_client:
       - UserId
-      - Token
-      - LocalToken
-      notes: 'Cloud auth (UserId/Token) required to discover device and obtain LocalToken.
-        LocalToken is rotated by the cloud and must be current for local HTTP commands.
-        WiFi credentials are only stored on device.
-
-        '
+      - Token (cloud app channel only)
+      - LocalToken (port-9000 app channel only)
+      notes: >
+        No credential is documented for the port-80 `/post` commands in this
+        spec. Cloud UserId/Token discovers devices and obtains LocalToken for
+        the separate port-9000 `/divoom_api` commands; LocalToken may rotate
+        and must be current on that channel. A 2026-05 documentation update
+        introduces DeviceToken on the public API, so whether newer firmware
+        gates `/post` remains a variant question, not a reason to require the
+        app's LocalToken on every firmware.
+  pairing:
+    required: false
+    confidence: medium
+    security_mode: none
+    bonding: none
+    exclusivity:
+      single_connection: unknown
+      single_bond: false
+      notes: >
+        Whether the display serves several local clients at once is not
+        stated by Divoom's documentation or the community clients checked.
+        The token-free API puts no client list on the device, so a new
+        client never evicts an old one.
+    enter_pairing_mode:
+      required: false
+    notes: >
+      Two local surfaces, gated differently. Divoom's documented third-party
+      API (POST /post on port 80, the one this spec's commands use) takes
+      plain JSON from any LAN host with no token, no button and no account;
+      Divoom's own docs and the community clients (pixoo-homeassistant,
+      SomethingWithComputers/pixoo, r12f/divoom) drive it that way, and
+      Homey users report the same. The vendor app's channel on port 9000
+      (/divoom_api) instead carries a LocalToken that only Divoom's cloud
+      hands out (Device/GetListV2 after UserLogin, setup method
+      cloud_account) and that the cloud rotates; a client that wants that
+      channel must fetch the token while the cloud lives and cache it, and
+      there is no known local way to obtain it. Watch for a DeviceToken
+      field that a 2026-05 documentation update added to the /post API
+      (http_endpoints) — newer firmware may start gating port 80 too. The
+      cloud is also the app's only way to find the display's address; a
+      cloud-free client must be given it or probe the subnet.
   variants:
   - model: pixoo16_wifi
     identification:
       local_name_prefix: Pixoo16-WiFi,Pixoo16WiFi
-    notes: 16x16 pixel matrix. Device type >= 200 in cloud API.
+    notes: 16x16 pixel matrix. Device type >= 200 in cloud API. Current firmware
+      200033 (2026-07, via unauthenticated Device/GetUpdateFileV3).
     pixel_width: 16
     pixel_height: 16
     bytes_per_frame: 768
@@ -112,280 +240,469 @@ device:
     identification:
       local_name_prefix: Pixoo64,Di-Da
     notes: 64x64 pixel matrix. Most common Pixoo WiFi model. Device type < 92.
+      Current firmware 90224 (2026-07, via unauthenticated Device/GetUpdateFileV3).
     pixel_width: 64
     pixel_height: 64
     bytes_per_frame: 12288
   - model: pixoo64_wifi_v2
     identification:
       local_name_prefix: Pixoo64
-    notes: 64x64 v2. Device type == 92 in cloud API.
+    notes: 64x64 v2. Device type == 92 in cloud API. Current firmware 92079
+      (2026-07).
     pixel_width: 64
     pixel_height: 64
   - model: pixoo64_wifi_5g
     identification:
       local_name_prefix: Pixoo64
-    notes: 64x64 with 5GHz WiFi. Device type >= 96 in cloud API.
+    notes: 64x64 with 5GHz WiFi. Device type >= 96 in cloud API. Current
+      firmware 96022 (2026-07).
     pixel_width: 64
     pixel_height: 64
-pixel_encodings:
-- type_byte: 1
-  name: Pic11
-  description: 11x11 static picture, raw RGB data
-  dimensions:
-  - 11
-  - 11
-  bytes_per_frame: 363
-  compression: none
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 1
-  - offset: 1
-    length: 363
-    name: pixel_data
-    description: 363 bytes raw RGB (11×11×3)
-- type_byte: 2
-  name: Ani11
-  description: 11x11 animation, raw RGB frames
-  dimensions:
-  - 11
-  - 11
-  bytes_per_frame: 363
-  compression: none
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 2
-  - offset: 1
-    length: 1
-    name: speed_hi
-  - offset: 2
-    length: 1
-    name: speed_lo
-  - offset: 3
-    length: 1
-    name: frame_count
-  - offset: 4
-    length: -1
-    name: frames
-    description: frame_count × 363 bytes raw RGB
-- type_byte: 3
-  name: Pic16
-  description: 16x16 static picture, raw RGB data
-  dimensions:
-  - 16
-  - 16
-  bytes_per_frame: 768
-  compression: none
-  confidence: high
-- type_byte: 4
-  name: Ani16
-  description: 16x16 animation, raw RGB frames (uncompressed)
-  dimensions:
-  - 16
-  - 16
-  bytes_per_frame: 768
-  compression: none
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 4
-  - offset: 1
-    length: 1
-    name: speed_hi
-  - offset: 2
-    length: 1
-    name: speed_lo
-  - offset: 3
-    length: 1
-    name: frame_count
-  - offset: 4
-    length: -1
-    name: frames
-- type_byte: 8
-  name: Pic16ZSTD
-  description: 16x16 static picture, ZSTD compressed
-  dimensions:
-  - 16
-  - 16
-  bytes_per_frame: 768
-  compression: zstd
-- type_byte: 9
-  name: Ani16ZSTD
-  description: 16x16 animation, ZSTD compressed frames
-  dimensions:
-  - 16
-  - 16
-  bytes_per_frame: 768
-  compression: zstd
-- type_byte: 12
-  name: Scroll
-  description: Scrolling text/image
-  dimensions:
-  - 16
-  - 16
-  compression: lzo
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 12
-  - offset: 1
-    length: 1
-    name: speed_hi
-  - offset: 2
-    length: 1
-    name: speed_lo
-  - offset: 3
-    length: 1
-    name: scroll_mode
-    description: 0=left, 1=right, or ScrollModeEnum value
-  - offset: 4
-    length: -1
-    name: compressed_data
-    description: LZO-compressed scroll data
-- type_byte: 25
-  name: Pixoo64
-  description: 64x64 single-frame picture, NDK-encoded (PixelEncode64)
-  dimensions:
-  - 64
-  - 64
-  bytes_per_frame: 12288
-  compression: ndk_proprietary
-  confidence: medium
-  notes: 'Processed by native NDK function PixelEncode64. Source data is 12,288 bytes
-    RGB (64×64×3). Algorithm not in decompiled Java.
 
-    '
-- type_byte: 26
-  name: Pixoo64Multi
-  description: 64x64 multi-frame animation, NDK-encoded
-  dimensions:
-  - 64
-  - 64
-  bytes_per_frame: 12288
-  compression: ndk_proprietary
-  confidence: medium
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 26
-  - offset: 1
-    length: 1
-    name: frame_count
-  - offset: 2
-    length: 1
-    name: speed_hi
-  - offset: 3
-    length: 1
-    name: speed_lo
-  - offset: 4
-    length: 1
-    name: row_cnt
-  - offset: 5
-    length: 1
-    name: col_cnt
-- type_byte: 37
-  name: Pixoo64LZO
-  description: 64x64 picture/animation, LZO compressed
-  dimensions:
-  - 64
-  - 64
-  bytes_per_frame: 12288
-  compression: lzo
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 37
-  - offset: 1
-    length: 1
-    name: frame_count
-  - offset: 2
-    length: 1
-    name: speed_hi
-  - offset: 3
-    length: 1
-    name: speed_lo
-  - offset: 4
-    length: 1
-    name: row_cnt
-  - offset: 5
-    length: 1
-    name: col_cnt
-  - offset: 6
-    length: -1
-    name: frames
-    description: 'Each frame: 4-byte LE length prefix + LZO-compressed data'
-- type_byte: 42
-  name: TempUpload
-  description: Temporary upload encoding (ZSTD compressed, 16x16)
-  dimensions:
-  - 16
-  - 16
-  compression: zstd
-  header:
-  - offset: 0
-    length: 1
-    name: type
-    value: 42
-  - offset: 1
-    length: 1
-    name: frame_count
-  - offset: 2
-    length: 1
-    name: speed_hi
-  - offset: 3
-    length: 1
-    name: speed_lo
-  - offset: 4
-    length: 1
-    name: row_cnt
-  - offset: 5
-    length: 1
-    name: col_cnt
-  - offset: 6
-    length: 4
-    name: text_length
-    endian: little
-  - offset: 10
-    length: -1
-    name: variable
-    description: '[text_data (text_length bytes)] [4-byte LE data_length] [ZSTD-compressed
-      pixel data]'
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  pixel_encodings:
+  - type_byte: 1
+    name: Pic11
+    description: 11x11 static picture, raw RGB data
+    dimensions:
+    - 11
+    - 11
+    bytes_per_frame: 363
+    compression: none
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 1
+    - offset: 1
+      length: 363
+      name: pixel_data
+      description: 363 bytes raw RGB (11×11×3)
+  - type_byte: 2
+    name: Ani11
+    description: 11x11 animation, raw RGB frames
+    dimensions:
+    - 11
+    - 11
+    bytes_per_frame: 363
+    compression: none
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 2
+    - offset: 1
+      length: 1
+      name: frame_count
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: -1
+      name: frames
+      description: frame_count × 363 bytes raw RGB
+    notes: 'Header order corrected 2026-07 (count first, then speed), per the pixel
+      encoder in the vendor app.
+
+      '
+  - type_byte: 3
+    name: Pic16
+    description: 16x16 static picture, raw RGB data
+    dimensions:
+    - 16
+    - 16
+    bytes_per_frame: 768
+    compression: none
+    confidence: high
+  - type_byte: 4
+    name: Ani16
+    description: 16x16 animation, raw RGB frames (uncompressed)
+    dimensions:
+    - 16
+    - 16
+    bytes_per_frame: 768
+    compression: none
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 4
+    - offset: 1
+      length: 1
+      name: frame_count
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: -1
+      name: frames
+    notes: 'Header order corrected 2026-07 (count first, then speed), per the pixel
+      encoder in the vendor app.
+
+      '
+  - type_byte: 8
+    name: Pic16AES
+    description: 16x16 static picture, AES-128-CBC encrypted (hardcoded key/IV
+      compiled into the app — obfuscation, not compression; output is padded to
+      a 16-byte multiple). Corrected 2026-07 from "ZSTD" against the pixel encoder
+      in the vendor app.
+    dimensions:
+    - 16
+    - 16
+    bytes_per_frame: 768
+    compression: aes-128-cbc
+  - type_byte: 9
+    name: Ani16AES
+    description: 16x16 animation, AES-128-CBC encrypted frames (same hardcoded-key
+      mechanism as type 8). Corrected 2026-07 from "ZSTD" per the pixel encoder in
+      the vendor app.
+    dimensions:
+    - 16
+    - 16
+    bytes_per_frame: 768
+    compression: aes-128-cbc
+  - type_byte: 12
+    name: Scroll
+    description: Scrolling text/image
+    dimensions:
+    - 16
+    - 16
+    compression: aes-128-cbc
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 12
+    - offset: 1
+      length: 1
+      name: scroll_mode
+      description: 0=left, 1=right, or ScrollModeEnum value
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: -1
+      name: encrypted_data
+      description: AES-128-CBC encrypted scroll bitmap (hardcoded key)
+    notes: 'Corrected 2026-07: header order is [12, scroll_mode, speed_hi,
+      speed_lo] and the payload is AES-128-CBC, not LZO, per the pixel encoder in
+      the vendor app.
+
+      '
+  - type_byte: 25
+    name: Pixoo64LZO
+    description: 64x64 picture/animation, per-frame LZO compressed
+    dimensions:
+    - 64
+    - 64
+    bytes_per_frame: 12288
+    compression: lzo
+    confidence: high
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 25
+    - offset: 1
+      length: 1
+      name: frame_count
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: 1
+      name: row_cnt
+    - offset: 5
+      length: 1
+      name: col_cnt
+    - offset: 6
+      length: -1
+      name: frames
+      description: 'Each frame: 4-byte LE length prefix + LZO-compressed data'
+    notes: 'Corrected 2026-07: types 25/37 were swapped — type 25 is per-frame
+      LZO (per the pixel encoder in the vendor app); the NDK PixelEncode64 encoding
+      previously described here belongs to type 26.
+
+      '
+  - type_byte: 26
+    name: Pixoo64Multi
+    description: 64x64 multi-frame animation, NDK-encoded
+    dimensions:
+    - 64
+    - 64
+    bytes_per_frame: 12288
+    compression: ndk_proprietary
+    confidence: medium
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 26
+    - offset: 1
+      length: 1
+      name: frame_count
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: 1
+      name: row_cnt
+    - offset: 5
+      length: 1
+      name: col_cnt
+  - type_byte: 37
+    name: Pixoo64ZSTD
+    description: 64x64 picture/animation, ZSTD compressed (single blob)
+    dimensions:
+    - 64
+    - 64
+    bytes_per_frame: 12288
+    compression: zstd
+    confidence: high
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 37
+    - offset: 1
+      length: 1
+      name: frame_count
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: 1
+      name: row_cnt
+    - offset: 5
+      length: 1
+      name: col_cnt
+    - offset: 6
+      length: -1
+      name: data
+      description: 4-byte LE length + single ZSTD-compressed blob + optional
+        trailing text block
+    notes: 'Corrected 2026-07: types 25/37 were swapped — type 37 is ZSTD
+      (per the pixel encoder in the vendor app; 45 if circular), not LZO.
+
+      '
+  - type_byte: 42
+    name: TempUpload
+    description: Temporary upload encoding (ZSTD compressed, 16x16)
+    dimensions:
+    - 16
+    - 16
+    compression: zstd
+    header:
+    - offset: 0
+      length: 1
+      name: type
+      value: 42
+    - offset: 1
+      length: 1
+      name: frame_count
+    - offset: 2
+      length: 1
+      name: speed_hi
+    - offset: 3
+      length: 1
+      name: speed_lo
+    - offset: 4
+      length: 1
+      name: row_cnt
+    - offset: 5
+      length: 1
+      name: col_cnt
+    - offset: 6
+      length: 4
+      name: text_length
+      endian: little
+    - offset: 10
+      length: -1
+      name: variable
+      description: '[text_data (text_length bytes)] [4-byte LE data_length] [ZSTD-compressed
+        pixel data]'
+
+commands:
+  # Divoom's own documented local API on port 80: a plain JSON body whose
+  # `Command` names the action, no LocalToken. The state read is the same
+  # vocabulary (`get_all_conf` below); the entities' `state_command` names
+  # that command, never a bare wire token.
+  get_all_conf:
+    description: >-
+      Read every panel setting in one call: Channel/GetAllConf (documented
+      for /post; answered by firmware 90104 and later). The reply is a flat
+      object -- LightSwitch (1 = screen on), Brightness (0-100),
+      RotationFlag, ClockTime, GalleryTime, CurClockId, Time24Flag,
+      TemperatureMode, GyrateAngle, MirrorFlag -- with error_code 0 on
+      success. The Pixel Display entity's state read. The app also knows a
+      `Channel/GetOnOff` command name, but that string appears only in its
+      cloud-routed command table and is not in Divoom's local API
+      documentation, so it is not declared here.
+    transport: http
+    method: POST
+    path: /post
+    headers:
+      Content-Type: application/json
+    body: '{"Command": "Channel/GetAllConf"}'
+    example_body: '{"Command": "Channel/GetAllConf"}'
+    returns:
+      - name: LightSwitch
+        type: integer
+        description: 1 when the screen is on, 0 when blanked by Channel/OnOffScreen.
+      - name: Brightness
+        type: integer
+        unit: '%'
+        description: System brightness 0-100.
+    verification: reported
+  screen_on:
+    description: Wake the panel's display.
+    transport: http
+    method: POST
+    path: /post
+    headers:
+      Content-Type: application/json
+    body: '{"Command": "Channel/OnOffScreen", "OnOff": 1}'
+    example_body: '{"Command": "Channel/OnOffScreen", "OnOff": 1}'
+    verification: reported
+  screen_off:
+    description: Blank the panel's display. The device stays on the network and keeps answering the API.
+    transport: http
+    method: POST
+    path: /post
+    headers:
+      Content-Type: application/json
+    body: '{"Command": "Channel/OnOffScreen", "OnOff": 0}'
+    example_body: '{"Command": "Channel/OnOffScreen", "OnOff": 0}'
+    verification: reported
+  set_brightness:
+    description: >-
+      Set the panel brightness. Same documented /post vocabulary as
+      Channel/OnOffScreen; read off Divoom's third-party API docs
+      (docin.divoom-gz.com), not replayed against hardware.
+    transport: http
+    method: POST
+    path: /post
+    headers:
+      Content-Type: application/json
+    body: '{"Command": "Channel/SetBrightness", "Brightness": {brightness}}'
+    example_body: '{"Command": "Channel/SetBrightness", "Brightness": 100}'
+    parameters:
+      brightness:
+        type: integer
+        min: 0
+        max: 100
+        required: true
+        description: Brightness percent, 0-100, per the documented API.
+    verification: reported
+
 entities:
 - platform: light
   name: Pixel Display
   features:
   - brightness
   - effect
-  state_endpoint: /divoom_api
-  state_command: Channel/GetOnOff
+  # State is one POST of get_all_conf's body to /post; LightSwitch and
+  # Brightness are read out of the flat reply.
+  state_endpoint: /post
+  state_command: get_all_conf
+  state_mapping:
+    is_on: LightSwitch
+    on_value: 1
+    brightness: Brightness
   commands:
     turn_on: screen_on
     turn_off: screen_off
     set_brightness: set_brightness
+# Cloud-only readings. `state_endpoint: cloud` says the value is obtainable
+# only from Divoom's cloud (Device/GetListV2 on app.divoom-gz.com, reply
+# DeviceList[0].{DevicePrivateIP, DeviceSSID, DeviceVersion}); there is no
+# `state_command` because nothing in this spec's local vocabulary fetches
+# them -- the documented /post API has no device-info read -- and a
+# `state_command` must name a declared command. A consumer without cloud
+# credentials treats these as unavailable, not broken.
 - platform: sensor
   name: Device IP
   state_endpoint: cloud
-  state_command: Device/GetListV2
-  state_path: DeviceList[0].DevicePrivateIP
+  notes: Cloud Device/GetListV2, DeviceList[0].DevicePrivateIP. No local read; the LAN address is what discovery found anyway.
 - platform: sensor
   name: WiFi SSID
   state_endpoint: cloud
-  state_command: Device/GetListV2
-  state_path: DeviceList[0].DeviceSSID
+  notes: Cloud Device/GetListV2, DeviceList[0].DeviceSSID. No local read.
 - platform: sensor
   name: Firmware Version
   state_endpoint: cloud
-  state_command: Device/GetListV2
-  state_path: DeviceList[0].DeviceVersion
+  notes: Cloud Device/GetListV2, DeviceList[0].DeviceVersion. No local read documented; the firmware gates which /post commands answer (get_all_conf needs 90104+).
 http_endpoints:
 - path: /divoom_api
   method: POST
-  description: Primary local API endpoint for device commands
+  description: App-specific local endpoint on port 9000, whose LocalToken is distinct from the documented /post API.
   name: divoom_api
+  request_body:
+    content_type: application/json
+- path: /post
+  method: POST
+  description: 'Official documented local API (Divoom third-party docs,
+    docin.divoom-gz.com): plain JSON commands, no LocalToken required.
+    Covers Channel/OnOffScreen, brightness, tools, Draw/SendHttpGif
+    animation upload, Draw/CommandList (fw >= 90102) and Device/PlayTFGif
+    (fw >= 90096). A 2026-05 documentation update adds a DeviceToken
+    field, so newer firmware may start gating this endpoint.'
+  name: post_api
+  request_body:
+    content_type: application/json
+helpful_urls:
+- title: "Divoom Pixoo 64 quick start manual"
+  url: "https://www.manualslib.com/manual/2462222/Divoom-Pixoo-64.html"
+  kind: "manual"
+  description: >
+    Vendor quick start for the Pixoo 64.
+- title: "Divoom app on Google Play"
+  url: "https://play.google.com/store/apps/details?id=com.divoom.Divoom"
+  description: "Distribution page for the vendor app this spec was derived from."
+- title: "Divoom third-party API documentation"
+  url: "http://docin.divoom-gz.com"
+  description: >-
+    Divoom's own documentation for the open local API on port 80 that this spec's http_endpoints
+    block covers.
+- title: "ztomer/divoom_lib"
+  url: "https://github.com/ztomer/divoom_lib"
+  description: >-
+    Rust client for the local API, and the source of this spec's error-semantics note: port 9000
+    answers HTTP 200 even on rejection, with a non-zero error_code in the body.
+- title: "r12f/divoom"
+  url: "https://github.com/r12f/divoom"
+  description: >-
+    Community client built on the documented API; one of the users of the sibling cloud host
+    app.divoom-gz.com.
+- title: "james-coder/divum-bridge"
+  url: "https://github.com/james-coder/divum-bridge"
+  description: "Community bridge for Divoom displays."
+- title: "pixoo-homeassistant"
+  url: "https://github.com/gickowtf/pixoo-homeassistant"
+  description: "Home Assistant integration for the Pixoo, driving the same local API."
+- title: "hass-divoom"
+  url: "https://github.com/d03n3rfr1tz3/hass-divoom"
+  description: "Another Home Assistant integration covering Divoom devices."
+- title: "SomethingWithComputers/pixoo"
+  url: "https://github.com/SomethingWithComputers/pixoo"
+  description: "Python library for the Pixoo's local API."

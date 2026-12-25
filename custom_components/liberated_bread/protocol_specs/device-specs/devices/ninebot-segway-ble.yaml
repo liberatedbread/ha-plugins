@@ -1,0 +1,250 @@
+# Ninebot / Segway E-Scooter (BLE) — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; clean-room — derived facts only):
+#   - Informatic/py9b (transport/ninebot.py, transport/xiaomi.py, link/ble.py).
+#   - CamiAlfa/M365-BLE-PROTOCOL (shared register map).
+
+device:
+  name: "Ninebot / Segway E-Scooter (BLE)"
+  manufacturer: "Ninebot-Segway"
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The Nordic-UART bridge and the
+      5A A5 frame header are from Informatic/py9b (transport/ninebot.py); the
+      shared register model from CamiAlfa/M365-BLE-PROTOCOL. Newer G30-class
+      firmware is widely reported to add AES session crypto — NOT verified from a
+      source here, so it is flagged, not asserted.
+  protocol: "ble"
+  category: "vehicle"
+  notes: >
+    Ninebot / Segway ES and MAX (G30) e-scooters use the same Nordic-UART
+    serial-over-BLE bridge as the Xiaomi M365 — see xiaomi-m365-ble.yaml for
+    the register read/write model and the ESC/BMS register map, which are
+    shared. Only the outer frame differs.
+
+    The Ninebot Z electric unicycle is NOT this protocol. It shares this
+    spec's NUS trio and its 5A A5 header, clear payload length, L+9 accounting
+    and little-endian checksum envelope. The distinction is the Z's
+    repeating-XOR transform, role addresses and telemetry payloads versus this
+    scooter's register layouts, not the outer length semantics. See
+    euc-wheellog-ble.yaml (its ninebot_z frame-format block); neither NUS nor
+    the shared outer frame may activate scooter writes.
+
+    GATT: Nordic UART service 6e400001-b5a3-f393-e0a9-e50e24dcca9e; write/RX
+    6e400002-...; notify/TX 6e400003-... (same as the M365).
+
+    FRAME: header 5A A5 (vs the Xiaomi 55 AA), then length, source addr,
+    destination addr, command, argument, payload, and a 2-byte little-endian
+    checksum. The read/write register model and the ESC-vs-battery address scheme
+    match the Xiaomi variant.
+
+    CRYPTO: the reference library's Ninebot transport is checksum-only (no
+    AES/CCM/nonce/ECDH). Newer G30 firmware is widely reported to add AES session
+    encryption; that is not confirmed from a source used here and should be
+    verified before relying on plaintext access on current units.
+
+    SAFETY: on plaintext/older units the same "commands unauthenticated over BLE"
+    class of issue as the M365 applies (shared bus + app-only password). See safety_advisory.
+
+  openness:
+    status: "undocumented"
+    reverse_engineered: true
+    source_code: "https://github.com/Informatic/py9b"
+    upstream_docs:
+      - url: "https://github.com/Informatic/py9b"
+        title: "Informatic/py9b"
+        covers: "The Ninebot 5A A5 framing (transport/ninebot.py) and the shared BLE link."
+    notes: >
+      No vendor documentation; the plaintext framing is reverse-engineered.
+      Newer-firmware session crypto is not covered by the fetched sources.
+
+  safety_advisory:
+    severity: "warning"
+    summary: >-
+      This is a vehicle. A register write that changes how the scooter
+      drives, brakes or locks, sent while someone is riding, can throw the
+      rider.
+    detail: >-
+      On plaintext and older units the shared serial bus accepts register
+      writes over BLE with no on-wire authentication; the account password is
+      checked only in the vendor app. The read/write model is the M365's
+      (xiaomi-m365-ble.yaml), where Zimperium showed lock, cruise and
+      acceleration/braking changes taking effect over BLE. This spec declares
+      no write commands. A client that writes ESC registers (lock, cruise,
+      regen level, speed mode) should do so only with the scooter stationary
+      and nobody on it. This spec is not affiliated with Ninebot-Segway, whose
+      own instructions govern how the vehicle is used.
+    acknowledge_required: true
+  identification:
+    notes: >
+      No advertised-name matcher is established. Nordic UART is shared with the
+      Ninebot Z EUC, InMotion V2 and unrelated peripherals, so it is a
+      post-connect transport detail only and is deliberately not a scan axis.
+
+  discovery:
+    none: >
+      Manual selection of the exact scooter is required before any GATT write.
+      A Ninebot Z has the same NUS trio and 5A A5/L+9 outer frame; a bare NUS
+      fingerprint or 5A A5 header must never activate this scooter spec. After
+      manual selection, confirm the scooter's role addresses and register reply
+      layout before any setting write. Do not infer identity from the shared
+      outer length/checksum framing.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "medium"
+    notes: >
+      NUS is not identity. A person must manually select the exact scooter
+      before any GATT write. Only then connect, subscribe and issue a read-only
+      register request; validate the scooter's role addresses and register reply
+      before any setting write. On newer firmware a session-crypto handshake
+      may be required — verify per unit.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          Manual model selection is the first gate. After connecting to that
+          manually selected scooter, use a read-only register request as the
+          post-connect protocol check. Never use NUS or a bare 5A A5 header to
+          choose this spec, and stop if the reply has the Ninebot Z role
+          addresses or repeating-XOR payload transform.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Manually select the exact Ninebot/Segway scooter model; do not rely on NUS or the outer frame for identity."
+            actor: "user"
+          - action: "Connect and subscribe to the TX characteristic (6e400003-b5a3-f393-e0a9-e50e24dcca9e), without writing yet."
+            actor: "client"
+          - action: "After manual model confirmation, send only a read-only 5A A5 register request and validate the scooter role addresses and register reply before any setting write."
+            actor: "client"
+            expect: "A plaintext scooter register reply with the expected ESC/BMS role address and register layout; otherwise stop and do not issue further writes."
+    factory_reset:
+      applicable: true
+      confidence: medium
+      effect: >
+        Restores every setting to factory values, and explicitly includes the
+        Bluetooth connection state and the Bluetooth password. Any client
+        holding pairing state for the scooter has to start again.
+      description: >
+        A hardware gesture that needs three inputs and a power cycle in the
+        middle of it, which is why it reads oddly: throttle and brake held
+        down while the scooter is switched OFF, released, and then the scooter
+        powered back on with a three-second hold.
+
+        The app carries a restore-to-factory-settings action too, which is the
+        gentler route when the scooter still talks to a phone. Reach for the
+        hardware one when it does not.
+
+        The register-level protocol this spec documents lives on the ESC and
+        BMS behind the Nordic UART bridge; the reset returns those settings to
+        defaults rather than changing the protocol itself.
+      procedures:
+        - name: "Throttle and brake held across a power cycle"
+          verified: false
+          basis: >
+            Community reset documentation covering the Ninebot KickScooter ES
+            range. Not performed here; the vendor manual documents the power
+            button but not this combination.
+          hold_seconds: 3
+          power_state: "on"
+          glyph: "generic/press-two-buttons.svg"
+          steps:
+            - action: "Switch the scooter on with the power button."
+              actor: "user"
+            - action: "Hold the throttle and the brake lever fully down and keep them there."
+              actor: "user"
+            - action: "Switch the scooter off while still holding them, then release."
+              actor: "user"
+            - action: "Press the power key for three seconds to switch the scooter back on."
+              actor: "user"
+              expect: "All settings, including the Bluetooth connection and password, are back to factory values."
+        - name: "Restore to factory settings from the vendor app"
+          verified: false
+          basis: "The Segway-Ninebot app's own settings menu, as documented by community guides."
+          power_state: "on"
+          glyph: "generic/on-screen-menu.svg"
+          steps:
+            - action: "Connect the scooter to the Segway-Ninebot app over Bluetooth."
+              actor: "user"
+            - action: "In Settings, choose the restore-to-factory-settings entry and confirm."
+              actor: "user"
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "No network membership; a new BLE client connects independently."
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device:
+        - "ESC/BMS configuration registers"
+        - "Optional session key (newer firmware; unverified here)"
+      issued_to_client: []
+      notes: >
+        Older units gate the app only, not the bus. Newer firmware may add a
+        session key — verify before assuming plaintext access. No Wi-Fi.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    # Nothing pairs at the link layer: the Nordic UART service is open, and
+    # the crypto that newer firmware adds sits above it in the frame.
+    security_mode: "app_layer"
+    bonding: "none"
+    notes: >
+      Connect and write 5A A5 frames; no bond is negotiated or stored. Newer
+      firmware adds a session-crypto handshake to the frame layer, so a client
+      that connects successfully and then gets nothing back is looking at a
+      firmware difference rather than a pairing failure — verify per unit.
+    enter_pairing_mode:
+      required: false
+services:
+  - uuid: "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    name: "Nordic UART serial bridge"
+    notes: >
+      Tunnels the 5A A5 register protocol. Write to
+      6e400002-b5a3-f393-e0a9-e50e24dcca9e and read notifications on
+      6e400003-b5a3-f393-e0a9-e50e24dcca9e. The register model is shared with
+      xiaomi-m365-ble.yaml. The Ninebot Z uses the same trio, so this is not
+      identity: manual selection and the setup block's read-only protocol check
+      are required before using the write path.
+    characteristics:
+      - uuid: "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+        name: "RX (write)"
+        properties: ["write_without_response"]
+        notes: "5A A5-framed register read/write commands only after manual model selection and read-only protocol confirmation."
+      - uuid: "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+        name: "TX (notify)"
+        properties: ["notify"]
+        notes: "5A A5-framed replies (ESC / battery); shared outer framing is not sufficient confirmation."
+
+entities:
+  - platform: "sensor"
+    name: "Battery"
+    device_class: "battery"
+    unit: "%"
+    notes: "Shared ESC register 0xB4 (see xiaomi-m365-ble)."
+
+helpful_urls:
+  - title: "Informatic/py9b"
+    url: "https://github.com/Informatic/py9b"
+    description: "Ninebot 5A A5 transport + shared BLE link and register tooling."
+  - title: "CamiAlfa/M365-BLE-PROTOCOL"
+    url: "https://github.com/CamiAlfa/M365-BLE-PROTOCOL"
+    description: "The shared ESC/BMS register map (Xiaomi + Ninebot family)."
+  - title: "Segway KickScooter ES user manual (PDF, vendor-hosted)"
+    url: "https://store.segway.com/media/wysiwyg/warranty/kickscooter-es-user-manual.pdf"
+    kind: "manual"
+    description: >
+      Vendor manual for the ES range this spec covers.
+  - title: "Segway KickScooter ES1 series user manual (PDF, vendor-hosted)"
+    url: "https://support.segway.com/product_files/20230727035750_Segway%20KickScooter%20ES1%20series%20User%20Manual.pdf"
+    kind: "manual"
+    description: >
+      The ES1-series manual from Segway's support file store.

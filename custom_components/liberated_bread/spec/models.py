@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cache
 from typing import Any, Self
+
+_LOGGER = logging.getLogger(__name__)
+
+
+@cache
+def _warn_parameterized_binding(entity_name: str, role: str) -> None:
+    _LOGGER.warning(
+        "Skipping parameterized command binding %s on entity %s; "
+        "dict-form command/values bindings are not supported",
+        role,
+        entity_name,
+    )
 
 
 class ManufacturerStatus(StrEnum):
@@ -45,6 +59,10 @@ class ValueType(StrEnum):
     INT16 = "int16"
     INT32 = "int32"
     UINT32 = "uint32"
+    UINT24 = "uint24"
+    UINT64 = "uint64"
+    FLOAT32 = "float32"
+    VARINT = "varint"
     BYTES = "bytes"
     STRING = "string"
 
@@ -59,6 +77,9 @@ class ValueType(StrEnum):
             ValueType.INT16: 2,
             ValueType.INT32: 4,
             ValueType.UINT32: 4,
+            ValueType.UINT24: 3,
+            ValueType.UINT64: 8,
+            ValueType.FLOAT32: 4,
         }.get(self)
 
     @property
@@ -69,6 +90,8 @@ class ValueType(StrEnum):
             ValueType.UINT8: (0, 0xFF),
             ValueType.UINT16: (0, 0xFFFF),
             ValueType.UINT32: (0, 0xFFFFFFFF),
+            ValueType.UINT24: (0, 0xFFFFFF),
+            ValueType.UINT64: (0, 0xFFFFFFFFFFFFFFFF),
             ValueType.INT8: (-0x80, 0x7F),
             ValueType.INT16: (-0x8000, 0x7FFF),
             ValueType.INT32: (-0x80000000, 0x7FFFFFFF),
@@ -106,6 +129,13 @@ class Parameter:
     allowed: list[int] | None = None
     labels: list[str] | None = None
     notes: str | None = None
+    default: Any = None
+    endianness: str = "little"
+    # Role the encoder fills in itself (checksum, length, sequence).  Kept as the
+    # raw string: an unknown role makes one command unencodable, not the spec.
+    auto: str | None = None
+    checksum_start: int = 1
+    checksum_xor: int = 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
@@ -127,6 +157,9 @@ class Parameter:
                 )
             if minimum is not None and maximum is not None and int(minimum) > int(maximum):
                 raise ValueError(f"parameter min {minimum} greater than max {maximum}")
+        endianness = str(data.get("endianness", "little")).lower()
+        if endianness not in {"little", "big"}:
+            raise ValueError(f"unsupported endianness: {endianness}")
         return cls(
             value_type=value_type,
             min=data.get("min"),
@@ -134,6 +167,11 @@ class Parameter:
             allowed=data.get("allowed"),
             labels=data.get("labels"),
             notes=data.get("notes"),
+            default=data.get("default"),
+            endianness=endianness,
+            auto=str(data["auto"]) if data.get("auto") else None,
+            checksum_start=int(data.get("checksum_start", 1)),
+            checksum_xor=int(data.get("checksum_xor", 0)),
         )
 
 
@@ -198,6 +236,13 @@ class FormatField:
     name: str
     field_type: ValueType
     mock_default: Any = None
+    scale: float | None = None
+    value_offset: float | None = None
+    endianness: str = "little"
+    mask: int | None = None
+    # Raw numbers, and raw bits, that mean "no reading" rather than a value.
+    no_reading_values: frozenset[int] = frozenset()
+    no_reading_bits: int = 0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
@@ -214,12 +259,30 @@ class FormatField:
                 f"format field {data.get('name')} length {length} is smaller than "
                 f"{field_type} width {fixed_size}"
             )
+        endianness = str(data.get("endianness", "little")).lower()
+        if endianness not in {"little", "big"}:
+            raise ValueError(f"unsupported endianness: {endianness}")
+        mask = data.get("mask")
+        no_reading = data.get("no_reading") or {}
+        no_reading_bits = 0
+        for bits in no_reading.get("bits") or {}:
+            no_reading_bits |= int(str(bits), 0)
         return cls(
             offset=offset,
             length=length,
             name=str(data["name"]),
             field_type=field_type,
             mock_default=data.get("mock_default"),
+            scale=float(data["scale"]) if data.get("scale") is not None else None,
+            value_offset=(
+                float(data["value_offset"]) if data.get("value_offset") is not None else None
+            ),
+            endianness=endianness,
+            mask=int(mask, 0) if isinstance(mask, str) else int(mask) if mask is not None else None,
+            no_reading_values=frozenset(
+                int(str(value), 0) for value in no_reading.get("values") or {}
+            ),
+            no_reading_bits=no_reading_bits,
         )
 
 
@@ -416,6 +479,8 @@ class Identification:
     mdns_service_type: str | None = None
     ssid_prefix: str | None = None
     default_port: int | None = None
+    local_name_prefixes: list[str] = field(default_factory=list)
+    local_names: list[str] = field(default_factory=list)
     extensions: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -428,6 +493,8 @@ class Identification:
             "mdns_service_type",
             "ssid_prefix",
             "default_port",
+            "local_name_prefixes",
+            "local_names",
         }
         return cls(
             local_name_prefix=data.get("local_name_prefix"),
@@ -435,6 +502,8 @@ class Identification:
             mdns_service_type=data.get("mdns_service_type"),
             ssid_prefix=data.get("ssid_prefix"),
             default_port=data.get("default_port"),
+            local_name_prefixes=[str(item) for item in data.get("local_name_prefixes") or []],
+            local_names=[str(item) for item in data.get("local_names") or []],
             extensions={key: value for key, value in data.items() if key not in known},
         )
 
@@ -455,6 +524,8 @@ class DeviceInfo:
     protobuf: Any = None
     state_machine: Any = None
     version_fields: Any = None
+    integration: str = "supported"
+    safety_advisory: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
@@ -471,6 +542,8 @@ class DeviceInfo:
             protobuf=data.get("protobuf"),
             state_machine=data.get("state_machine"),
             version_fields=data.get("version_fields"),
+            integration=str(data.get("integration") or "supported"),
+            safety_advisory=data.get("safety_advisory"),
         )
 
 
@@ -482,9 +555,12 @@ class EntityDef:
     name: str
     features: list[str] = field(default_factory=list)
     commands: dict[str, str] = field(default_factory=dict)
-    state_mapping: dict[str, str] = field(default_factory=dict)
+    # Fixed parameters of inline ``{command, values}`` bindings, by role.
+    command_values: dict[str, dict[str, Any]] = field(default_factory=dict)
+    state_mapping: dict[str, Any] = field(default_factory=dict)
     state_characteristic: str | None = None
     state_topic: str | None = None
+    state_field: str | None = None
     device_class: str | None = None
     unit: str | None = None
     extensions: dict[str, Any] = field(default_factory=dict)
@@ -499,19 +575,34 @@ class EntityDef:
             "state_mapping",
             "state_characteristic",
             "state_topic",
+            "state_field",
             "device_class",
             "unit",
         }
+        commands = {}
+        command_values = {}
+        for role, binding in (data.get("commands") or {}).items():
+            if isinstance(binding, dict):
+                command, values = binding.get("command"), binding.get("values") or {}
+                if not isinstance(command, str) or not isinstance(values, dict):
+                    _warn_parameterized_binding(str(data.get("name")), str(role))
+                    continue
+                commands[str(role)] = command
+                command_values[str(role)] = dict(values)
+                continue
+            commands[str(role)] = str(binding)
         return cls(
             platform=str(data["platform"]),
             name=str(data["name"]),
             features=list(data.get("features") or []),
-            commands=dict(data.get("commands") or {}),
+            commands=commands,
+            command_values=command_values,
             state_mapping=dict(data.get("state_mapping") or {}),
             state_characteristic=str(data["state_characteristic"]).lower()
             if data.get("state_characteristic")
             else None,
             state_topic=data.get("state_topic"),
+            state_field=data.get("state_field"),
             device_class=data.get("device_class"),
             unit=data.get("unit"),
             extensions={key: value for key, value in data.items() if key not in known},
@@ -598,12 +689,15 @@ class DeviceSpec:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
         known = {"device", "services", "entities", "http_endpoints", "mqtt_topics"}
+        device = DeviceInfo.from_dict(data["device"])
+        # Upstream marks devices it deliberately does not control.
+        identify_only = device.integration == "identify_only"
         return cls(
-            device=DeviceInfo.from_dict(data["device"]),
+            device=device,
             services=[Service.from_dict(item) for item in data.get("services") or []],
-            entities=[
-                EntityDef.from_dict(item) for item in data.get("entities") or []
-            ],
+            entities=[]
+            if identify_only
+            else [EntityDef.from_dict(item) for item in data.get("entities") or []],
             http_endpoints=[
                 HttpEndpoint.from_dict(item)
                 for item in data.get("http_endpoints") or []

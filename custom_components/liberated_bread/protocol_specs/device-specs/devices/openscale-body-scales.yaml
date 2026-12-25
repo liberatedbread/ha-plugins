@@ -1,0 +1,468 @@
+# openScale-documented BLE Body Scales — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; clean-room — derived facts only):
+#   - openScale (oliexdev, GPLv3) wiki — per-scale BLE protocol pages.
+#
+# Covers three families openScale documents that are NOT already in this repo:
+# Beurer/Sanitas, Medisana BS430/BS440/BS444, and Trisa Body Analyze 4.0.
+
+device:
+  name: "openScale-documented BLE Body Scales (Beurer/Sanitas, Medisana BS430/BS440/BS444, Trisa)"
+  manufacturer: "Beurer / Sanitas / SilverCrest, Medisana, Trisa (openScale documents 128 scales)"
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The service/characteristic
+      UUIDs, command bytes and record layouts are from the openScale wiki pages
+      for each family. Medisana details were cross-checked against current and
+      legacy openScale plus ble-scale-sync; the two public BS444 19-byte record
+      examples decode to the values asserted here, but are not a new capture.
+  protocol: "ble"
+  category: "scale"
+  category_hierarchy: ["measurement", "health", "body_composition"]
+  notes: >
+    openScale (GPLv3) documents dozens of Bluetooth body-composition scales whose
+    vendor apps are cloud/account-oriented; this spec captures three families
+    openScale documents that are not already in this registry. All are local BLE
+    reads (some need a one-time user register / time-set write) — no cloud.
+
+    BEURER / SANITAS / SilverCrest (shared platform): service 0xFFE0,
+    characteristic 0xFFE1 (writes AND notifications). Frames start with e7/f7.
+    Command bytes: user-ID query 0x4F, set unit 0x4D, add user 0x31, request user
+    list 0x33, perform measurement 0x40, request saved measurements 0x41. A
+    measurement record is 22 bytes: <timestamp><weight><impedance><fat><water>
+    <muscle><bone><BMR><AMR><BMI>; weight = 2 bytes big-endian in g/50; impedance
+    2 bytes BE; unix timestamp 4 bytes.
+
+    MEDISANA BS430/BS440/BS444: weight service
+    000078b2-0000-1000-8000-00805f9b34fb; weight-measurement
+    00008a21-0000-1000-8000-00805f9b34fb (indicate), body-composition
+    00008a22-0000-1000-8000-00805f9b34fb (indicate), command
+    00008a81-0000-1000-8000-00805f9b34fb (write with response). Weight packet
+    (0x8a21): byte0 flags (bits 5-6 for unit kg/lb/st), bytes1-2 weight
+    little-endian /100 for the demonstrated kg example only (lb/st divisors
+    unresolved), bytes5-8 timestamp LE32, byte13 user-ID (1-8, 0xff unset).
+    Body-composition packet (0x8a22): timestamp LE32 at 1-4, user at 5, raw
+    kCal at 6-7 (scaling unresolved), then fat%, water%, muscle% and bone kg
+    as little-endian values masked with 0x0fff and divided by 10 at 8-15.
+    TIME SYNC: write 02 <timestamp LE32>, using ordinary ATT Write Request,
+    not Reliable Write. The older 02 7b 7b f6 0d example is one historical
+    timestamp, not a constant magic trigger. EPOCH: BS444/BS440 count seconds
+    since 2010-01-01 (Unix offset 1262304000), while BS430 names starting
+    0203B use Unix seconds for both measurements and time sync. For a name it
+    cannot place, openScale starts with Unix time and switches to 2010 when
+    only the 2010 reading lands within ±90 days of the phone's current time,
+    then remembers the choice per scale. Publish weight only with the following
+    feature record, and clear all per-measurement state between sessions.
+
+    TRISA Body Analyze 4.0: Weight Scale Service 0x7802 (distinct from Medisana's
+    0x78b2); chars 0x8a20 (feature),
+    0x8a21 (measurement indicate), 0x8a81 (download/command write), 0x8a82
+    (upload indicate). Challenge-response pairing: device sends a0AABBCCDD
+    (32-bit password) on 0x8a82; client writes 21AABBCCDD (set broadcast id) then
+    22 (disconnect) to 0x8a81. For reads: device sends a1AABBCCDD challenge;
+    client replies 20<challenge XOR password> then 02<seconds since 2010-01-01
+    UTC, LE32>. Weight = 24-bit LE mantissa x 10^(signed 8-bit exponent).
+
+  openness:
+    status: "undocumented"
+    reverse_engineered: true
+    source_code: "https://github.com/oliexdev/openScale"
+    license: "GPL-3.0"
+    upstream_docs:
+      - url: "https://github.com/oliexdev/openScale/wiki/Supported-scales-in-openScale"
+        title: "openScale — supported scales"
+        covers: "The full catalogue (128 scales / 73 handlers) and links to each family's protocol page."
+    notes: >
+      The vendors do not document these; openScale reverse-engineered them and
+      its wiki is the authoritative per-scale reference. Credit openScale — it
+      documents dozens of scale families.
+
+  identification:
+    service_uuids:
+      - "000078b2-0000-1000-8000-00805f9b34fb"   # Medisana BS44x/BS430
+      - "00007802-0000-1000-8000-00805f9b34fb"   # Trisa Body Analyze 4.0
+    local_name_prefixes: ["013197", "013198", "0202B6", "0203B", "01257B", "11257B"]
+    notes: >
+      0xFFE0 is deliberately not identity: it is the generic HM-10-style
+      serial service on countless unrelated peripherals. Beurer/Sanitas/
+      SilverCrest are matched by name instead, as openScale's Beurer/Sanitas
+      handler does (case-insensitive substrings bf-700, bf700, bf-800,
+      bf800, bf710, libra-b, libra-w, sbf70, sbf75, aicdscale1), and their
+      0xFFE0/0xFFE1 layout is checked after connecting. Medisana is matched
+      by the 0x78b2 service or the name prefixes 013197/013198/0202B6
+      (BS444/BS440) and 0203B (BS430); Trisa by the name prefixes
+      01257B/11257B. Those prefixes are openScale's, compared
+      case-insensitively for Medisana.
+
+  discovery:
+    methods:
+      - type: "ble_scan"
+        name: "Beurer / Sanitas / SilverCrest by name"
+        ble:
+          local_name:
+            match: "regex"
+            value: "[Bb][Ff](?:-?[78]00|710)|[Ll][Ii][Bb][Rr][Aa]-[BbWw]|[Ss][Bb][Ff]7[05]|[Aa][Ii][Cc][Dd][Ss][Cc][Aa][Ll][Ee]1"
+        notes: >
+          Name-only, mirroring openScale's Beurer/Sanitas handler (it
+          lowercases the name and tests substrings). 0xFFE0 is not a matcher:
+          it is shared with many unrelated serial-bridge peripherals. Confirm
+          the 0xFFE0/0xFFE1 layout and an e7/f7 frame after connecting.
+      - type: "ble_scan"
+        name: "Medisana BS44x / BS430"
+        ble:
+          local_name:
+            match: "regex"
+            value: "^(?:013197|013198|0202[Bb]6|0203[Bb])"
+          service_uuids:
+            - "000078b2-0000-1000-8000-00805f9b34fb"
+        notes: >
+          openScale matches Medisana on these name prefixes or on the 0x78b2
+          service alone. The prefix also picks the timestamp epoch (see the
+          Medisana notes): 0203B* (BS430) uses Unix seconds, the others
+          seconds since 2010-01-01.
+      - type: "ble_scan"
+        name: "Trisa Body Analyze 4.0"
+        ble:
+          local_name:
+            match: "regex"
+            value: "^[01]1257B"
+          service_uuids:
+            - "00007802-0000-1000-8000-00805f9b34fb"
+        notes: >
+          openScale matches Trisa on the 01257B / 11257B name prefixes only;
+          0x7802 is also listed because it is this scale's own weight service.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "medium"
+    notes: >
+      Local BLE read; some families need an on-device write: Beurer/Sanitas
+      register a user, Medisana synchronizes its clock, and Trisa uses an XOR
+      challenge-response with a password captured during a pairing handshake.
+      No cloud is needed for the local protocol.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          Connect over BLE, subscribe to the family's measurement/indicate
+          characteristic, and (per family) register a user, synchronize the
+          clock, or complete the challenge-response before measurements arrive.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Connect and subscribe to the measurement/indicate characteristic for the family."
+            actor: "client"
+          - action: "Beurer/Sanitas: register a user (0x31) / request measurements (0x41). Medisana: enable 8a22 then 8a21 indications (8a82 optionally), select the model epoch, and send medisana_set_time with an ordinary ATT Write Request. Trisa: complete the challenge-response."
+            actor: "client"
+          - action: "Step on the scale; read the measurement record."
+            actor: "user"
+    factory_reset:
+      applicable: "unknown"
+      confidence: low
+      effect: >
+        Not established for any of the three families. The vendor manuals cover
+        selecting and overwriting the per-user memory slots but describe no
+        operation that clears the scale wholesale, and none of the families
+        stores a credential or a bond that a reset would need to remove.
+      description: >
+        What the manuals do give is per-user memory rather than a reset: the
+        Medisana units hold eight user profiles with thirty measurements each,
+        selected with the SET button, and a profile is changed by overwriting
+        it rather than deleted.
+
+        The privacy-shaped answer, which is usually what someone reaching for a
+        reset actually wants, is the guest slot. Weighing in guest mode stores
+        nothing at all on the scale — and on Medisana it also disables the
+        Bluetooth transmission, so it is not a mode to use when the point is to
+        record a reading.
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "No network membership; a new BLE client connects (and re-registers a user) independently."
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device:
+        - "Registered user profiles"
+        - "Trisa: a broadcast-id / password bound during pairing"
+      issued_to_client: []
+      notes: >
+        No Wi-Fi. Trisa binds a 32-bit password during pairing used in its XOR
+        challenge-response; the others are unauthenticated local reads.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    # The reviewed clients need no proprietary pairing exchange. Trisa's
+    # password travels in its own frames; OS bond persistence remains unverified.
+    security_mode: "app_layer"
+    bonding: "unknown"
+    notes: >
+      The reviewed local client paths add no proprietary pairing exchange.
+      What differs is what a client must do once connected: Beurer/Sanitas/
+      SilverCrest register a user, Medisana accepts a clock-set write, and
+      Trisa completes an XOR challenge-response against a password captured
+      during its own first-contact handshake. None of that is BLE pairing.
+      Per-model OS bonding, especially on the less-captured Medisana variants,
+      still needs hardware confirmation.
+    enter_pairing_mode:
+      required: false
+services:
+  - uuid: "0000ffe0-0000-1000-8000-00805f9b34fb"
+    name: "Beurer / Sanitas scale service"
+    notes: >
+      Writes and notifications both on 0xFFE1. Frames start e7/f7. Commands:
+      0x4F user-ID query, 0x4D set unit, 0x31 add user, 0x33 request users, 0x40
+      perform measurement, 0x41 request saved measurements. 22-byte record:
+      timestamp, weight (BE, g/50), impedance, fat, water, muscle, bone, BMR,
+      AMR, BMI.
+    characteristics:
+      - uuid: "0000ffe1-0000-1000-8000-00805f9b34fb"
+        name: "Command / measurement"
+        properties: ["write", "notify"]
+        notes: "Both the command write channel and the measurement notification channel."
+  - uuid: "000078b2-0000-1000-8000-00805f9b34fb"
+    name: "Medisana BS430/BS440/BS444 weight service"
+    notes: >
+      Medisana weight 0x8a21 and body-composition 0x8a22 indicate; command
+      0x8a81 takes a model-epoch clock value with an ordinary ATT Write Request.
+      The Trisa Body Analyze 4.0 exposes the same 0x8a2x characteristic UUIDs
+      under its own service 0x7802, not 0x78b2, so resolve service and
+      characteristic together. Medisana BS440/BS444 timestamps use the 2010
+      epoch; BS430 (names 0203B*) uses Unix seconds. See
+      protocol_details.reassembled_records and medisana_session.
+    initialization:
+      - characteristic: "00008a22-0000-1000-8000-00805f9b34fb"
+        subscribe: true
+        when: "connect"
+        notes: "Enable feature indications before weight indications."
+      - characteristic: "00008a21-0000-1000-8000-00805f9b34fb"
+        subscribe: true
+        when: "connect"
+      - description: "Select the model epoch and send medisana_set_time with a fresh timestamp as an ordinary ATT Write Request. Optionally enable 8a82 indications first; tolerate that characteristic's absence."
+        when: "connect"
+    characteristics:
+      - uuid: "00008a21-0000-1000-8000-00805f9b34fb"
+        name: "Medisana weight measurement"
+        properties: ["indicate"]
+        role: "notify"
+        notes: >
+          Reassemble one complete 19-byte record before applying these offsets.
+          Only the kg /100 path is established. Hold the record until the
+          following 8a22 feature record, then publish both as one measurement.
+        format:
+          - {offset: 0, length: 1, name: "flags", type: "uint8", role: "framing", notes: "Bits 5-6 select 00=kg, 01=lb, 10=st:lb; only kg scaling is established."}
+          - {offset: 1, length: 2, name: "weight_kg", type: "uint16", endianness: "little", scale: 0.01, unit: "kg", device_class: "weight", notes: "Valid only when flags select kg; lb/st divisors are unresolved."}
+          - {offset: 3, length: 2, name: "unknown_3", type: "bytes", role: "framing"}
+          - {offset: 5, length: 4, name: "timestamp_raw", type: "uint32", endianness: "little", role: "timestamp", unit: "s", notes: "Add 1262304000 for BS440/BS444; interpret directly as Unix seconds for BS430."}
+          - {offset: 9, length: 4, name: "unknown_9", type: "bytes", role: "framing", notes: "The wiki associates bytes 9-10 with user scoring in some cases; no parser is asserted."}
+          - {offset: 13, length: 1, name: "user_id", type: "uint8", no_reading: {values: {255: "not set"}}, notes: "1-8; 0xff unset."}
+          - {offset: 14, length: 5, name: "reserved", type: "bytes", role: "framing"}
+      - uuid: "00008a22-0000-1000-8000-00805f9b34fb"
+        name: "Medisana body-composition feature"
+        properties: ["indicate"]
+        role: "notify"
+        notes: >
+          Reassemble one complete 19-byte feature record. Each composition
+          value is (u16le & 0x0fff) / 10; mask before scaling. Do not export
+          the raw kCal field because its scaling is unresolved.
+        format:
+          - {offset: 0, length: 1, name: "flags", type: "uint8", role: "framing"}
+          - {offset: 1, length: 4, name: "timestamp_raw", type: "uint32", endianness: "little", role: "timestamp", unit: "s", notes: "Use the same model epoch as the preceding weight record."}
+          - {offset: 5, length: 1, name: "user_id", type: "uint8"}
+          - {offset: 6, length: 2, name: "kcal_raw", type: "uint16", endianness: "little", notes: "Raw 3105 in the public example; scale and unit are unresolved, so do not publish as energy."}
+          - {offset: 8, length: 2, name: "body_fat", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "%"}
+          - {offset: 10, length: 2, name: "body_water", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "%"}
+          - {offset: 12, length: 2, name: "muscle", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "%"}
+          - {offset: 14, length: 2, name: "bone", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "kg"}
+          - {offset: 16, length: 3, name: "reserved", type: "bytes", role: "framing"}
+      - uuid: "00008a20-0000-1000-8000-00805f9b34fb"
+        name: "Medisana Custom3 (unknown)"
+        properties: ["read"]
+        notes: "Read-only in the public GATT map; neither reviewed client needs it and no payload decoder is asserted."
+      - uuid: "00008a82-0000-1000-8000-00805f9b34fb"
+        name: "Medisana Custom5 (unknown)"
+        properties: ["indicate"]
+        notes: "openScale enables these indications optionally and ignores their payload. No meaning is assigned."
+      - uuid: "00008a81-0000-1000-8000-00805f9b34fb"
+        name: "Medisana clock command"
+        properties: ["write"]
+        role: "command"
+        notes: >
+          Use normal ATT Write Request (write with response), not Reliable
+          Write; ble-scale-sync changed to ordinary writes after a real BS430
+          interoperability failure. Trisa's similarly numbered command under
+          service 0x7802 is a different protocol.
+        commands:
+          medisana_set_time:
+            description: "Set the scale clock: 02 followed by the current timestamp as uint32 little-endian, using the epoch selected for the advertised model. The host computes a fresh value on every connection; the historical example in protocol_details.medisana_session.time_sync is not a fixed trigger."
+            encoding: "bytes"
+            template: [0x02, "{timestamp}"]
+            parameters:
+              timestamp:
+                type: "uint32"
+                endianness: "little"
+                min: 0
+                max: 4294967295
+                unit: "s"
+                description: "Required current Unix seconds for BS430 (0203B*); current Unix seconds minus 1262304000 for BS440/BS444 (013197*, 013198*, 0202b6*). Unknown-name units need epoch confirmation before writing."
+            verification: "reported"
+
+protocol_details:
+  reassembled_records:
+    verification: "reported"
+    scope: "These layouts apply only after joining the notification fragments for one complete measurement; do not parse an individual fragment by these offsets."
+    beurer_sanitas:
+      length_bytes: 22
+      endianness: "big"
+      timestamp_mask: 0x7fffffff
+      timestamp_note: "BF800 live records can set bit 31 as a flag; mask it before interpreting Unix seconds. Saved records may carry the same timestamp with the bit clear."
+      fields:
+        - {offset: 0, length: 4, name: "unix_seconds", type: "uint32", unit: "s"}
+        - {offset: 4, length: 2, name: "weight", type: "uint16", scale: 0.05, unit: "kg"}
+        - {offset: 6, length: 2, name: "impedance", type: "uint16", unit: "ohm"}
+        - {offset: 8, length: 2, name: "fat", type: "uint16", scale: 0.1, unit: "%"}
+        - {offset: 10, length: 2, name: "water", type: "uint16", scale: 0.1, unit: "%"}
+        - {offset: 12, length: 2, name: "muscle", type: "uint16", scale: 0.1, unit: "%"}
+        - {offset: 14, length: 2, name: "bone", type: "uint16", scale: 0.05, unit: "kg"}
+        - {offset: 16, length: 2, name: "bmr_raw", type: "uint16", notes: "Raw value; unit unresolved."}
+        - {offset: 18, length: 2, name: "amr_raw", type: "uint16", notes: "Raw value; unit unresolved."}
+        - {offset: 20, length: 2, name: "bmi", type: "uint16", scale: 0.1}
+    medisana_bs444:
+      length_bytes: 19
+      example_hex: "1d 80 25 00 fe 80 0f f4 0d 6a 17 00 ff 01 09 00 00 00 00"
+      decoded_example:
+        weight_kg: 96.0
+        timestamp_utc: "2017-06-02T11:22:40Z"
+        user_id: 1
+        unit: "kg"
+      fields:
+        - {offset: 0, length: 1, name: "flags", type: "uint8", notes: "Bits 5-6 select 00=kg, 01=lb, 10=st:lb; only the kg scaling below is established."}
+        - {offset: 1, length: 2, name: "weight_kg", type: "uint16", endianness: "little", scale: 0.01, unit: "kg", notes: "Valid only for the kg example; lb/st divisors remain unresolved."}
+        - {offset: 3, length: 2, name: "unknown_3", type: "bytes"}
+        - {offset: 5, length: 4, name: "timestamp_raw", type: "uint32", endianness: "little", unit: "s", notes: "Add 1262304000 for BS440/BS444; interpret directly as Unix seconds for BS430 (names starting 0203B)."}
+        - {offset: 9, length: 4, name: "unknown_9", type: "bytes", notes: "Bytes 9-10 may carry user scoring; not decoded."}
+        - {offset: 13, length: 1, name: "user_id", type: "uint8", notes: "1-8; 0xff unset."}
+        - {offset: 14, length: 5, name: "reserved", type: "bytes"}
+    medisana_bs44x_feature:
+      length_bytes: 19
+      example_hex: "6f 80 0f f4 0d 01 21 0c 57 f1 e3 f1 5b f1 23 f0 00 00 00"
+      decoded_example:
+        timestamp_utc: "2017-06-02T11:22:40Z"
+        user_id: 1
+        body_fat_percent: 34.3
+        body_water_percent: 48.3
+        muscle_percent: 34.7
+        bone_kg: 3.5
+        kcal_raw_unscaled: 3105
+      fields:
+        - {offset: 0, length: 1, name: "flags", type: "uint8"}
+        - {offset: 1, length: 4, name: "timestamp_raw", type: "uint32", endianness: "little", unit: "s", notes: "Same model epoch as the weight record; this example uses the 2010 epoch."}
+        - {offset: 5, length: 1, name: "user_id", type: "uint8"}
+        - {offset: 6, length: 2, name: "kcal_raw", type: "uint16", endianness: "little", notes: "Scaling is unresolved; do not publish this as kcal."}
+        - {offset: 8, length: 2, name: "body_fat", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "%"}
+        - {offset: 10, length: 2, name: "body_water", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "%"}
+        - {offset: 12, length: 2, name: "muscle", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "%"}
+        - {offset: 14, length: 2, name: "bone", type: "uint16", endianness: "little", mask: 0x0fff, scale: 0.1, unit: "kg"}
+        - {offset: 16, length: 3, name: "reserved", type: "bytes"}
+    trisa_body_analyze:
+      maximum_length_bytes: 20
+      full_example_length_bytes: 20
+      layout: "Five fixed bytes followed by compact flag-conditioned fields in timestamp, resistance-1, resistance-2, user, status order. The full 20-byte example is not a universal record length."
+      example_hex: "df 28 1e 00 fe 04 0a 70 10 00 00 00 ff 60 14 00 ff 00 09 00"
+      example_weight_kg: 77.20
+      fields:
+        - {offset: 0, length: 1, name: "flags", type: "uint8", notes: "Bits 0-4 condition timestamp, resistances, user and status. Bits 5-6 select kg/lb/st; the 0x60 alias is unresolved."}
+        - {offset: 1, length: 3, name: "weight_mantissa", type: "uint24", endianness: "little"}
+        - {offset: 4, length: 1, name: "weight_exponent", type: "int8", notes: "Weight = mantissa * 10^exponent; example mantissa 7720, exponent -2."}
+        - {offset: 5, length: 4, name: "seconds_since_2010", type: "uint32", endianness: "little", unit: "s", presence: "flag bit 0", advance_on_present: true}
+        - {offset: 5, length: 4, name: "resistance_1", type: "bytes", presence: "flag bit 1", advance_on_present: true, notes: "Starts after the fixed header and any timestamp already consumed; 24-bit LE mantissa plus signed exponent."}
+        - {offset_formula: "5 + 4*(flag bit 0) + 4*(flag bit 1)", length: 4, name: "resistance_2", type: "bytes", presence: "flag bit 2", advance_on_present: true, notes: "Starts at 9 when timestamp is present but R1 is absent, at 13 when both are present, and at 5 when both are absent. 24-bit LE mantissa plus signed exponent."}
+        - {offset_formula: "5 + 4*(flag bit 0) + 4*(flag bit 1) + 4*(flag bit 2)", length: 1, name: "user_id", type: "uint8", presence: "flag bit 3", advance_on_present: true}
+        - {offset_formula: "5 + 4*(flag bit 0) + 4*(flag bit 1) + 4*(flag bit 2) + (flag bit 3)", length: 1, name: "measurement_status", type: "uint8", presence: "flag bit 4"}
+        - {offset_formula: "19 only when all optional fields are present", length: 1, name: "reserved", type: "uint8", presence: "full example only; trailing role/length not established for shorter records"}
+
+  medisana_session:
+    verification: "reported"
+    time_sync:
+      command: "medisana_set_time"
+      example_hex: "02 7b 7b f6 0d"
+      timestamp_le_hex: "7b 7b f6 0d"
+      notes: "One historical timestamp example, not a fixed trigger. Build a fresh value on every connection and use an ordinary ATT Write Request."
+    epoch:
+      unix_to_2010_offset_seconds: 1262304000
+      bs440_bs444_name_prefixes: ["013197", "013198", "0202b6"]
+      bs430_name_prefix: "0203b"
+      rule: "Match prefixes case-insensitively. BS440/BS444 subtract the offset from current Unix seconds for time sync and add it to measurement timestamps; BS430 uses Unix seconds directly. Do not send time until the model epoch is known."
+      unknown_name_rule: "A 78b2 service with no known name is unclassified. Current openScale defaults to Unix and persists a correction only when one candidate is within ±90 days of the phone's current time; this is a heuristic, not model-specific capture evidence."
+    ordered_connect:
+      - "Enable 8a22 feature indications, then 8a21 weight indications, and optionally 8a82."
+      - "Send medisana_set_time as a normal ATT Write Request with the selected epoch."
+      - "Associate a weight record with the following feature record, requiring matching timestamp/user when both are present before publishing a combined measurement."
+    isolation: "Clear pending weight, composition, timestamp and user state at the start of every weighing session and on disconnect. Feature-first, missing-feature and back-to-back sessions must never inherit an earlier person's values."
+    open_questions:
+      - "BS430 and BS440 still need model-specific captures for advertised names and epoch behavior."
+      - "kg/lb/st flag semantics and non-kg divisors are unresolved."
+      - "kCal scaling, Custom3/Custom5 payloads, remaining flag bits and user-scoring fields are unresolved."
+      - "Bonding and access to stored history beyond the two live record types are unverified."
+
+entities:
+  - platform: "sensor"
+    name: "Weight"
+    device_class: "weight"
+    unit: "kg"
+    notes: "Weight from the family's measurement characteristic (see per-family scaling). Publish Medisana weight with its following feature record and only in kg mode."
+  - platform: "sensor"
+    name: "Body Fat"
+    unit: "%"
+    notes: "Body-fat percentage (Beurer 22-byte record; Medisana 0x8a22 masked 12-bit value /10)."
+  - platform: "sensor"
+    name: "Body Water"
+    unit: "%"
+    notes: "Medisana 0x8a22 masked 12-bit value /10."
+  - platform: "sensor"
+    name: "Muscle"
+    unit: "%"
+    notes: "Medisana 0x8a22 masked 12-bit value /10."
+  - platform: "sensor"
+    name: "Bone Mass"
+    device_class: "weight"
+    unit: "kg"
+    notes: "Medisana 0x8a22 masked 12-bit value /10."
+
+helpful_urls:
+  - title: "openScale — supported scales"
+    url: "https://github.com/oliexdev/openScale/wiki/Supported-scales-in-openScale"
+    description: "GPLv3 — catalogue of 128 scales and links to each family's BLE protocol page."
+  - title: "openScale — Medisana BS444 protocol"
+    url: "https://github.com/oliexdev/openScale/wiki/Medisana-BS444"
+    kind: "protocol_writeup"
+    description: "The 0x78b2 service, indicate characteristics and the two public 19-byte weight/feature record examples."
+  - title: "openScale — current Medisana BS44x implementation (pinned)"
+    url: "https://github.com/oliexdev/openScale/blob/35a67c7eea706d0c0cbd6a48b98f7b352960d0a1/android_app/app/src/main/java/com/health/openscale/core/bluetooth/scales/MedisanaBs44xHandler.kt"
+    kind: "implementation"
+    description: "Current model-to-epoch mapping, dynamic time synchronization, 0x0fff composition masks and weight-then-feature session handling."
+  - title: "ble-scale-sync — Medisana BS44x implementation (pinned)"
+    url: "https://github.com/KristianP26/ble-scale-sync/blob/ae0da1ef2aae70164fbf04bb7fb8a94d2b8ba6f5/src/scales/medisana-bs44x.ts"
+    kind: "implementation"
+    description: "Independent parser and session handling, including ordinary ATT Write Request rather than Reliable Write and per-reading state isolation."
+  - title: "openScale — Trisa Body Analyze protocol"
+    url: "https://github.com/oliexdev/openScale/wiki/Trisa-Body-Analyze"
+    description: "The challenge-response pairing and weight mantissa/exponent encoding."
+  - title: "Medisana BS 444 connect instruction manual"
+    url: "https://www.manualslib.com/manual/1922343/Medisana-Bs-444-Connect.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the Medisana family, including the eight user slots and the guest mode that stores nothing.
+  - title: "Medisana: BS 444 connect product documents"
+    url: "https://www.medisana.com/en/Docs/?artnum=40444"
+    kind: "vendor_support"
+    description: >
+      Vendor document index for the same scale.

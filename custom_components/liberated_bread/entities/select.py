@@ -22,7 +22,8 @@ async def async_setup_entry_entities(
             LiberatedBreadWifiSelectEntity(manager, entity_def, device_id)
             for device_id, device in manager.devices.items()
             for entity_def in device.entities
-            if entity_def.platform == "select"
+            # Options that come from a live query are not supported yet.
+            if entity_def.platform == "select" and _has_options(manager.spec, entity_def)
         )
         return
     async_add_entities(
@@ -48,9 +49,13 @@ class LiberatedBreadSelectEntity(LiberatedBreadEntity, SelectEntity):
     ) -> None:
         super().__init__(device_address, device_name, device_spec, entity_def, manager)
         self._command_name = entity_def.commands.get("select_option")
-        self._param = _resolve_select_parameter(device_spec, self._command_name)
-        self._labels = self._param.labels if self._param else []
-        self._allowed = self._param.allowed if self._param else []
+        self._param_name, self._param = self._user_parameter("select_option")
+        self._labels = (self._param.labels if self._param else None) or []
+        self._allowed = (self._param.allowed if self._param else None) or []
+        options = entity_def.state_mapping.get("options")
+        if not self._labels and isinstance(options, dict):
+            self._allowed = [int(value) for value in options]
+            self._labels = [str(label) for label in options.values()]
         self._attr_options = list(self._labels) if self._labels else []
         self._local_option: str | None = None
 
@@ -62,7 +67,8 @@ class LiberatedBreadSelectEntity(LiberatedBreadEntity, SelectEntity):
                 idx = self._allowed.index(int(mapped))
                 return self._labels[idx]
             except (ValueError, IndexError):
-                return str(mapped)
+                # Home Assistant rejects a state that is not one of the options.
+                return None if self._labels else str(mapped)
         return self._local_option
 
     async def async_select_option(self, option: str) -> None:
@@ -73,13 +79,7 @@ class LiberatedBreadSelectEntity(LiberatedBreadEntity, SelectEntity):
                 value = self._allowed[idx]
             except ValueError:
                 return
-            await self.coordinator.write_command(
-                self._device_address,
-                None,
-                None,
-                self._command_name,
-                {"value": value},
-            )
+            await self.async_send_role("select_option", {self._param_name: value})
         self._local_option = option
         self.async_write_ha_state()
 
@@ -135,3 +135,8 @@ def _resolve_select_parameter(spec, command_name):
     if command is None or command.parameters is None:
         return None
     return command.parameters.params.get("value")
+
+
+def _has_options(spec, entity_def: EntityDef) -> bool:
+    param = _resolve_select_parameter(spec, entity_def.commands.get("select_option"))
+    return bool(param and param.labels)

@@ -1,37 +1,100 @@
 # Bosch Performance Line CX (Gen4) eBike system device spec
 # Copyright 2026 Pigs Can Fly Labs LLC
 # SPDX-License-Identifier: Apache-2.0
+#
+# On-board-computer BLE link added by static analysis of the official Bosch
+# "eBike Connect" Android app (clean-room; no app artifacts committed).
+# What the app contributed, by area:
+#   BLE wiring        service/characteristic UUIDs (MCSP, BSS, DIS), Meta
+#                     read, MTU selection, indication/notification setup
+#   transport         fragmentation layer and its 2-byte fragment header
+#   message layer     4-byte message header, reassembly, CRC-16 trailer
+#                     check, and the CRC-16/CCITT-FALSE implementation
+#                     itself (init 0xFFFF, poly 0x1021)
+#   key establishment the KEY_ESTABLISHMENT message domain, step 2
+#                     (chacha_encrypted/chacha_mac/ble_key) and the
+#                     ChaCha20-Poly1305 AEAD construction
+#   message protection rolling send/receive counters
+#   CoAP layer        endpoint map (v1/battery, v1/activity, ...) and the
+#                     v1/disabler_service (drive-unit lock) requests
+#   device record     the BUI350 record carrying encrypted pre-shared-key credential
+#                     (BUI350 is Bosch's model number for the Nyon (2021);
+#                     the Kiox is BUI330)
+# Everything BLE-side below is app-confirmed, not hardware-tested.
 
 device:
   name: "Bosch Performance Line CX (Gen4)"
   manufacturer: "Bosch eBike Systems"
   manufacturer_status: "active"
+  testing:
+    status: untested
+    detail: capture-verified
+    notes: >-
+      CAN-layer facts checked against a first-party candump of a real ride
+      (research store: bosch-ebike-cx-gen4/captures/candump-tour-001.log). The
+      BLE surface is static-analysis only; nothing has been driven end-to-end
+      from this spec by this project.
   protocol: "can"
+  category: "motor"
   notes: >
     The most closed mainstream e-bike system, and the one that most often stops
     an independent repair. Fault detail, component pairing and firmware updates
-    are gated behind Bosch dealer tooling and the eBike Flow app, so a workshop
-    without dealer access can see THAT a bike has faulted without being able to
-    say why, and cannot re-pair a replaced motor, battery or display.
+    are gated behind Bosch dealer tooling and the eBike Connect app, so a
+    workshop without dealer access can see THAT a bike has faulted without
+    being able to say why, and cannot re-pair a replaced motor, battery or
+    display. (The eBike Flow app is for the smart system / BES3 only; Gen4/BES2
+    pairs through eBike Connect.)
 
     THIS SPEC IS A STARTING KIT, NOT A PROTOCOL. What is documented below is how
     to get onto the bus -- bitrate, breakout pinout, tooling. The public message
     catalogue is a SINGLE frame. There is no decoded field mapping for speed,
     assist level, battery state or error codes yet; building one is the work.
 
-    NO RADIO, NO SOCKET: unlike every other vehicle target here, there is
-    nothing to scan. Reaching the bus needs a CAN interface and physical access
-    to the harness. Budget for hardware, not an afternoon with a phone.
+    NO RADIO ON THE BUS, NO SOCKET: unlike every other vehicle target here,
+    there is nothing to scan for at the system level. Reaching the bus needs
+    a CAN interface and physical access to the harness. Budget for hardware,
+    not an afternoon with a phone. One caveat on the wording: the Gen4
+    on-board computers -- Kiox (BUI330) and Nyon (2021, BUI350) -- DO
+    advertise BLE -- they pair with the eBike Connect app and with BLE
+    heart-rate straps -- but that link belongs to the display and is not a
+    path onto the bus. WHICH DISPLAY: the device record the app analysis
+    traced is the BUI350, which Bosch's own manuals name as the Nyon (2021).
+    The Kiox (BUI330) pairs with the same app, but whether it speaks the
+    same MCSP/BSS stack is not established; the Kiox-specific reset and
+    pairing-mode procedures below come from Kiox manuals and are labelled
+    as such. That display link is now documented below
+    (see `services:`) from static analysis of the eBike Connect app: two
+    proprietary GATT services (MCSP for CoAP data, BSS for security), a
+    fragmented message transport with CRC-16, certificate-based DH key
+    establishment and ChaCha20-Poly1305 message protection. It is the
+    richest documented surface on this system -- but it terminates at the
+    display, and pairing is gated by a per-device key issued by the Bosch
+    backend, so it changes nothing about reaching the bus itself.
+
+    NO CAN IN THE APP: the eBike Connect app contains zero CAN code -- no
+    SocketCAN, no CAN-frame handling anywhere in its code; it
+    talks BLE (and backend REST) only. The CAN open questions in this spec
+    are therefore NOT resolved by app analysis and stay open.
 
     VERIFICATION: link parameters and wiring are `reported` and reproducible.
     The single frame below is `hypothesis` -- reported by one source and not
     reproduced by us. Nothing here has been observed on our own bus.
+    Everything under `services:` is app-confirmed, not hardware-tested: it
+    comes from static analysis of the eBike Connect app, and no frame of the
+    display BLE link has been captured or replayed by us.
 
     METHOD: passive capture first, always. This is a bus with a motor on it.
     Capture a full session (power-on, each assist level, walk mode, an induced
     fault on a stand), diff single-variable changes to isolate candidate IDs,
     and identify which node emits which ID by capturing with components
     disconnected one at a time. Only then consider transmitting.
+
+    SINCE THIS SPEC WAS WRITTEN (2026-05): Bosch published an official, free
+    "Live Data Interface" BLE GATT specification (V1.0, 2026-05-01) -- 13
+    read-only live data points (speed, SoC, rider power, cadence, odometer,
+    lock/light/charger state) with permissive terms. It covers the smart
+    system (BES3) only and does not unlock Gen4/BES2, but it is Bosch's
+    first open protocol and a policy U-turn worth recording.
 
   setup:
     required: false
@@ -44,9 +107,54 @@ device:
           Physical access to the CAN harness via a D-Sub 9 breakout and a SocketCAN-compatible interface at 500 kbit/s. There is no onboarding handshake for a third-party client -- the bus is simply there.
         verified: false
     factory_reset:
-      applicable: false
+      applicable: true
+      confidence: medium
       effect: >
-        No user- or workshop-accessible factory reset. Component pairing and any reset-like operation run through Bosch dealer tooling. Recording that gap honestly is the point of this entry; a procedure invented for safety-relevant hardware would be worse than none.
+        On the ON-BOARD COMPUTER only: returns the Kiox display to its factory
+        settings — units, language, screen layout and the values it holds.
+        Nothing on the drive unit or the battery is touched, and no component
+        pairing is undone.
+      description: >
+        Be clear about what this does not do. There is still no user- or
+        workshop-accessible factory reset for the DRIVE UNIT: component pairing
+        and every reset-like operation on the motor and battery run through
+        Bosch dealer tooling, and that gap is recorded honestly rather than
+        papered over — a procedure invented for safety-relevant hardware would
+        be worse than none. What the vendor manuals do document is the display
+        reset below, which is a genuine and useful thing for an owner who has
+        misconfigured a Kiox, and nothing more than that.
+      procedures:
+        - name: "Kiox: factory reset from the settings menu"
+          glyph: "generic/on-screen-menu.svg"
+          verified: false
+          basis: >
+            Bosch's Kiox (BUI330) manuals for MY19 and MY21, which give the
+            menu path as Settings, then system settings, then the reset entry
+            named for the on-board computer.
+          power_state: "on"
+          applies_to: ["Kiox BUI330 on-board computer"]
+          steps:
+            - action: "On the Kiox, open Settings, then the system settings, then the reset entry named for the on-board computer."
+              actor: "user"
+              expect: "The on-board computer returns to its factory settings."
+        - name: "Kiox: forced reset of an unresponsive display"
+          glyph: "generic/hold-button.svg"
+          verified: false
+          basis: >
+            Bosch's Kiox BUI330 MY21 manual, which describes an eight-second
+            hold as resetting a display that cannot otherwise be operated. On
+            a working display the same hold puts it into storage mode instead,
+            which is the trap.
+          hold_seconds: 8
+          power_state: "on"
+          applies_to: ["Kiox BUI330 on-board computer"]
+          steps:
+            - action: "Press and hold the Kiox on/off button for at least eight seconds."
+              actor: "user"
+              notes: >
+                On a display that is working normally this puts it into storage
+                mode rather than resetting it. Only reach for this on a Kiox
+                that has stopped responding.
     rejoin:
       requires_factory_reset: false
       notes: >
@@ -56,8 +164,193 @@ device:
     credentials:
       wifi_passphrase_protection: "not_applicable"
       notes: >
-        No WiFi, no account and no passphrase: physical access to the harness
-        is the only credential.
+        No WiFi, no account and no passphrase for the bus: physical access to
+        the harness is the only credential. The display BLE link is the opposite:
+        pairing requires a per-device encrypted pre-shared-key credential provisioned from
+        the Bosch backend and stored on the device record (app-confirmed: it
+        is a field on the app's shared device model, the app refuses to
+        connect without it, and the key material is parsed as a "backend
+        pre-shared key"). No backend-issued key, no
+        link -- third-party pairing is backend-gated, not hardware-tested.
+  pairing:
+    # Two surfaces, two answers. `required: true` describes the display's BLE
+    # link under `services:`; the CAN bus under `bus:` asks for nothing.
+    required: true
+    confidence: "medium"
+    security_mode: "app_layer"
+    bonding: "unknown"
+    pin:
+      source: "vendor_app"
+      notes: >
+        Nothing is typed. The credential is the per-device pre-shared key the
+        Bosch backend provisions to the eBike Connect app for that display,
+        which feeds the certificate-based key establishment on the BSS
+        service. It reaches the app only through a logged-in eBike Connect
+        account, so a third-party client has no route to it, and if that
+        backend goes, so does the ability to pair a new phone.
+    enter_pairing_mode:
+      required: true
+      procedures:
+        - name: "Kiox: hold the bike-light button while the app is adding the display"
+          glyph: "generic/hold-button.svg"
+          verified: false
+          basis: >
+            Bosch's Kiox Online (BUI330) MY21 manual, which has the eBike
+            Connect app ask for this hold when a Kiox is added and says the
+            display then switches its BLE link into pairing mode.
+          applies_to: ["Kiox BUI330 on-board computer"]
+          hold_seconds: 5
+          power_state: "on"
+          steps:
+            - action: "In the eBike Connect app, add a new eBike device and choose Kiox."
+              actor: "user"
+            - action: "When the app asks, press and hold the bike-light button on the Kiox for at least five seconds."
+              actor: "user"
+              expect: "The Kiox enables BLE and enters pairing mode; the app completes pairing and syncs user data."
+      notes: >
+        No pairing window length is published. The procedure above is the
+        Kiox's (BUI330); the Nyon (BUI350) equivalent is not recorded here.
+        The hold is prompted by the app, so a client that is not already holding a backend-issued key has
+        nothing to do with the window once it is open.
+    unpair:
+      supported: "unknown"
+      notes: >
+        The Kiox settings list connected Bluetooth devices and allow removing
+        one, but that list is documented for heart-rate straps; whether it
+        also drops the phone's app-layer pairing is not established.
+    notes: >
+      The CAN bus is ungated at the client level: a listener on the D-Sub 9
+      breakout receives traffic with no handshake, and the bus has no
+      notion of which tool is attached — physical access to the harness is
+      the authorisation, as `setup.credentials` says. Component pairing
+      (re-pairing a replaced motor, battery or display) is a different gate
+      that decides whether the system will assist, not whether frames are
+      readable, and it runs only through Bosch dealer tooling; the paid Lock
+      function adds another such binding, making the paired on-board
+      computer the key that enables drive-unit assistance. The display BLE
+      link is where client pairing really lives: the app triggers pairing mode,
+      then the app-layer key establishment needs the backend-issued key, and
+      everything after it is ChaCha20-Poly1305 protected. Whether a
+      link-layer bond is also stored was not visible in the app analysis.
+      Gen4 (BES2) pairs through eBike Connect; the eBike Flow app is the
+      smart system's and does not apply here.
+
+services:
+  # On-board-computer BLE link, from static analysis of the eBike Connect
+  # app; the device record traced is the BUI350 (Nyon 2021). Whether the
+  # Kiox (BUI330) uses the same services is not established. Everything in
+  # this section is app-confirmed, not hardware-tested; no GATT exchange has been captured
+  # or replayed by us. This link terminates at the display -- it is not a
+  # path onto the CAN bus.
+  - uuid: "0000180a-0000-1000-8000-00805f9b34fb"
+    name: "Device Information Service"
+    notes: >
+      Standard Bluetooth SIG DIS, referenced by the app's BLE manager.
+      App-confirmed, not hardware-tested.
+  - uuid: "dc435fbe-837d-42c5-a987-a9de0087e491"
+    name: "Bosch proprietary service (purpose not established)"
+    notes: >
+      128-bit vendor UUID declared alongside the MCSP/BSS UUIDs in the app's
+      BLE manager. The inspected code paths do not reveal its
+      role; listed so nobody has to guess. App-confirmed UUID, purpose
+      unknown, not hardware-tested.
+  - uuid: "424f5343-4820-4d43-5350-76012e002e00"
+    name: "BOSCH MCSP v1"
+    notes: >
+      Data channel of the display BLE link; the UUID's first ten bytes spell
+      "BOSCH MCSP" in ASCII, followed by 'v' and the binary version bytes
+      01 00 00 (v1.0.0) — not the literal text "v1". Carries
+      CoAP requests/responses with protobuf
+      bodies inside an encrypted, fragmented transport (app-confirmed, not
+      hardware-tested):
+
+      FRAMING (bottom up). BLE writes/notifications carry transport fragments:
+      a 2-byte header -- byte 0 = version (2 bits, only
+      0 accepted) | firstPart (bit 5) | lastPart (bit 4) | counter (low
+      nibble, 0..15), byte 1 = payload length 0..255; reassembly checks
+      first/last flags and counter order mod 16.
+      Reassembled bytes form a message envelope: 4-byte header -- byte 0 =
+      version (2 bits) | domain (6 bits), byte 1 = message type, bytes 2-3 =
+      payload length big-endian -- then payload, then a
+      2-byte big-endian CRC-16/CCITT-FALSE trailer (init 0xFFFF, poly
+      0x1021, MSB-first, no reflection, no final XOR) over header+payload.
+
+      SECURITY. Before data flows, key establishment runs over the BSS
+      service below (message domain KEY_ESTABLISHMENT):
+      certificate-based Diffie-Hellman -- KeyExchangeStep1Request carries
+      entity / device_certificate / dh_public_b / signature, the step-2
+      response carries chacha_encrypted / chacha_mac / ble_key (protobuf
+      descriptors ship in the app's key-establishment package), with session
+      keys expanded via HKDF.
+      Afterwards every message is ChaCha20-Poly1305 AEAD: 20-round ChaCha,
+      12-byte nonce, 16-byte Poly1305 tag, AAD = 8-byte
+      little-endian message counter || length, with per-direction rolling
+      counters and replay rejection on counter mismatch.
+
+      ENDPOINTS. CoAP paths observed in the app: v1/battery, v1/activity,
+      v1/firmware, v1/available_firmware, v1/echo, v1/version, v1/user,
+      v1/timezone, v1/timestamp, v1/system_description, v1/location,
+      v1/location_subscribe, v1/notification, v1/backend_token,
+      v1/saved_route_list, v1/saved_route_details, v1/saved_destinations,
+      v1/udams, v1/licenses, v1/a_gnss_offline, v1/a_gnss_online,
+      v1/weather, v1/instant_route, v1/disabler_service. DRIVE-UNIT
+      LOCK/UNLOCK: the "Lock"
+      feature talks to v1/disabler_service with the drive-unit lock-request
+      protobuf (SEND_KEY etc.), backed by backend lock/unlock REST operations.
+    characteristics:
+      - uuid: "424f5343-4820-4d43-5350-20204d657461"
+        name: "Meta"
+        properties: ["read"]
+        notes: >
+          UUID spells "BOSCH MCSP  Meta". 3-byte value:
+          protocol version byte + 16-bit big-endian max payload; the app
+          requests ATT MTU 253 when the meta version is > 1, else keeps 23
+          App-confirmed, not hardware-tested.
+      - uuid: "424f5343-4820-4d43-5350-20204d49534f"
+        name: "MISO"
+        properties: ["notify"]
+        notes: >
+          UUID spells "BOSCH MCSP  MISO". Display-to-app
+          data; the app enables notifications on it.
+          Carries transport fragments. App-confirmed, not hardware-tested.
+      - uuid: "424f5343-4820-4d43-5350-20204d4f5349"
+        name: "MOSI"
+        properties: ["write"]
+        notes: >
+          UUID spells "BOSCH MCSP  MOSI". App-to-display
+          direction inferred from the MOSI naming and the CoAP request flow;
+          the exact write call site was not pinned down in the app's
+          code. App-confirmed, not hardware-tested.
+  - uuid: "424f5343-4820-4253-5376-76012e002e00"
+    name: "BOSCH BSS v1"
+    notes: >
+      Security channel of the display BLE link; the UUID's first ten bytes spell
+      "BOSCH BSSv" in ASCII, followed by 'v' and the binary version bytes
+      01 00 00 (v1.0.0) — not the literal text "v1". Carries
+      the key-establishment
+      handshake described under the MCSP service (message-envelope domain
+      KEY_ESTABLISHMENT), in the same fragmented/CRC'd transport.
+      Pairing is backend-gated: it needs the per-device
+      encrypted pre-shared-key credential provisioned from the Bosch backend
+      (app-confirmed on the device record and the connect path). Not
+      hardware-tested.
+    characteristics:
+      - uuid: "424f5343-4820-4253-5320-20204d49534f"
+        name: "MISO"
+        properties: ["indicate", "notify"]
+        notes: >
+          UUID spells "BOSCH BSS  MISO". Display-to-app; the
+          app enables indications, falling back to notifications if the
+          indicate property is absent. App-confirmed, not
+          hardware-tested.
+      - uuid: "424f5343-4820-4253-5320-20204d4f5349"
+        name: "MOSI"
+        properties: ["write"]
+        notes: >
+          UUID spells "BOSCH BSS  MOSI". App-to-display
+          direction inferred from the MOSI naming and the handshake flow;
+          the exact write call site was not pinned down in the app's
+          code. App-confirmed, not hardware-tested.
 
 bus:
   link:
@@ -128,3 +421,24 @@ bus:
         Reproducing or refuting this frame is the natural first milestone after
         a clean passive capture.
       verification: "hypothesis"
+
+helpful_urls:
+  - title: "Xunil99/ha-bosch-ebike (HACS)"
+    url: "https://github.com/Xunil99/ha-bosch-ebike"
+    description: "HACS integration for Bosch eBike Smart System bikes (Performance Line CX); ride/bike sensors via the Bosch Data Act API."
+  - title: "Bosch Kiox Online (BUI330) operating instructions, MY21 (PDF, vendor-hosted)"
+    url: "https://www.bosch-ebike.com/fileadmin/EBC/Service/Downloads/Bedienungsanleitungen/MY2021/Kiox_Online_Manual/Bosch-eBike-Manual-Kiox-Online-MY21-EN_US.pdf"
+    kind: "manual"
+    description: >
+      Vendor manual for the on-board computer, and the source of the display reset in this spec. Note it covers the Kiox only — the drive unit still has no owner-accessible reset.
+  - title: "Bosch Kiox BUI330 original operating instructions"
+    url: "https://www.manualslib.com/manual/1980078/Bosch-Kiox-Bui330.html"
+    kind: "manual"
+    description: >
+      The MY19 edition of the same manual.
+  - title: "Bosch Nyon (BUI350) operating instructions, MY24 (PDF, vendor-hosted)"
+    url: "https://www.bosch-ebike.com/fileadmin/EBC/Service/Downloads/Bedienungsanleitungen/MY2024/BES2/Nyon2_BUI350/Bosch-eBike-Manual-BUI350_Nyon2_MY24_US_oReg_v1.pdf"
+    kind: "manual"
+    description: >
+      Bosch's manual for the Nyon (2021), which it files under model number
+      BUI350 — the number the app's device record carries. The Kiox is BUI330.

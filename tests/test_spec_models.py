@@ -22,9 +22,17 @@ from custom_components.liberated_bread.spec.models import (
 
 
 def test_entity_def_from_dict() -> None:
-    entity = EntityDef.from_dict({"platform": "sensor", "name": "Temp", "extra": 1})
+    entity = EntityDef.from_dict(
+        {
+            "platform": "sensor",
+            "name": "Temp",
+            "state_field": "sensor_data.temperature",
+            "extra": 1,
+        }
+    )
     assert entity.platform == "sensor"
     assert entity.name == "Temp"
+    assert entity.state_field == "sensor_data.temperature"
     assert entity.extensions == {"extra": 1}
 
 

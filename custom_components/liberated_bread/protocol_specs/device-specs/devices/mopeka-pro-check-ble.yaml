@@ -1,0 +1,242 @@
+# Mopeka Pro Check (BLE tank sensor) — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; clean-room — derived facts only):
+#   - ESPHome mopeka_pro_check component documentation.
+
+device:
+  name: "Mopeka Pro Check Tank Sensor"
+  manufacturer: "Mopeka Products LLC"
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The passive-broadcast model,
+      the reported values and the tank-shape calibration are from the ESPHome
+      mopeka_pro_check component documentation.
+  protocol: "ble"
+  category: "sensor"
+  category_hierarchy: ["measurement", "other"]
+  notes: >
+    Mopeka Pro Check ultrasonic tank sensors (LP/propane and universal) report
+    the fill level of a tank by measuring ultrasonic time-of-flight to the liquid
+    surface. The community decodes the BLE broadcast passively — no cloud, no
+    pairing — exactly as the ESPHome component does ("operates passively,
+    listening to BLE broadcasts").
+
+    IDENTIFICATION: sensors are identified by MAC address; a sync-button press
+    makes a sensor discoverable in logs (or set show_sensors_without_sync).
+
+    BROADCAST VALUES: tank level (% of capacity), temperature-compensated
+    distance/depth (mm, from ultrasonic time-of-flight), sensor temperature
+    (not ambient-calibrated),
+    battery % (CR2032), and a reading quality/confidence enum (HIGH/MEDIUM/LOW/
+    ZERO) to discard unreliable readings. Level is derived from distance via a
+    tank-shape calibration: predefined vertical LP tanks (20/30/40 lb, 6/11/14
+    kg) or custom full/empty distance points.
+
+    Supported: Mopeka Pro Check LP, Pro Plus, Pro Check Universal, and the
+    Lippert Propane Tank Sensor.
+
+  openness:
+    status: "undocumented"
+    reverse_engineered: true
+    source_code: "https://github.com/esphome/esphome"
+    upstream_docs:
+      - url: "https://esphome.io/components/sensor/mopeka_pro_check.html"
+        title: "ESPHome — mopeka_pro_check"
+        covers: "The passive-broadcast decode, the reported values (level/distance/temp/battery/quality) and tank calibration."
+    notes: >
+      Mopeka publishes no protocol; the BLE broadcast is reverse-engineered by
+      the community (ESPHome). The shared Nordic header and per-byte layout are
+      in the ESPHome component source rather than the docs page cited; the
+      header is not Mopeka identity and is not used for discovery.
+
+  discovery:
+    none: >
+      Configure the sensor by MAC address; do not activate an automatic scan.
+      The 0x0059 value is a shared Nordic company ID, not Mopeka identity, and
+      0x0059 alone must never select this spec. Press the sync button to
+      surface the MAC in scanner logs, then configure that address explicitly
+      as in ESPHome. The 10-byte payload in payload_formats is telemetry, not
+      a discovery matcher.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "medium"
+    notes: >
+      Press the sync button to make the sensor discoverable, add it by MAC, and
+      set the tank type (predefined LP tank) or custom full/empty distances. No
+      cloud, no pairing.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          Passive: scan for the sensor's broadcast (sync-button press surfaces the
+          MAC), decode level/distance/temperature/battery/quality, and apply the
+          tank-shape calibration to convert distance to level.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Press the sensor's sync button to surface its MAC."
+            actor: "user"
+          - action: "Scan for the broadcast by MAC and decode the reading; set the tank type or custom full/empty distances."
+            actor: "client"
+    factory_reset:
+      applicable: "unknown"
+      confidence: low
+      effect: >
+        No documented factory reset, and little for one to clear: the sensor
+        stores no network or cloud state and only broadcasts. What the vendor
+        does document is waking it and re-associating it with a display
+        monitor, which is what a user reaching for a reset usually wants.
+      description: >
+        A detail from the vendor manual that looks like a reset problem and is
+        not: once a sensor has been woken from its manufacturing sleep it
+        stays awake permanently, so a sensor that has stopped appearing has a
+        different fault. The two SYNC-button procedures the manuals do
+        describe are waking the sensor and re-associating a display monitor
+        with it; neither clears anything on the sensor, so both live under
+        `pairing.enter_pairing_mode` rather than here.
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "No network membership; reading is passive."
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: "No pairing/auth; broadcasts are readable by anyone in range. No Wi-Fi."
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: true
+      notes: >
+        Nothing bonds — a passive scanner needs none of this. What the SYNC
+        button does is wake a sensor that is still in its manufacturing sleep,
+        which is a one-time event rather than a pairing window: once woken it
+        stays awake and keeps broadcasting. The second procedure runs on the
+        DISPLAY MONITOR, not on the sensor, and is how that monitor is pointed
+        at a different sensor; re-syncing implicitly forgets the old one,
+        which is the closest thing in this product to clearing state.
+      procedures:
+        - name: "Wake the sensor with the SYNC button"
+          glyph: "generic/hold-button.svg"
+          verified: false
+          basis: "Mopeka's Pro Check quick-install guide."
+          hold_seconds: 5
+          power_state: "on"
+          steps:
+            - action: "Press and hold the SYNC button on the sensor for five to ten seconds."
+              actor: "user"
+              expect: "The sensor wakes and is pairable from the app. It stays awake from then on."
+        - name: "Re-sync a display monitor to a different sensor"
+          glyph: "generic/hold-button.svg"
+          indicator_glyph: "generic/led-flashing.svg"
+          verified: false
+          basis: "Mopeka's Tank Check propane level user manual."
+          hold_seconds: 5
+          power_state: "on"
+          indicator: "The monitor's lights start flashing."
+          steps:
+            - action: "Press and hold either button on the monitor for five seconds."
+              actor: "user"
+              expect: "The monitor's lights start flashing."
+            - action: "Press the SYNC button on the new sensor."
+              actor: "user"
+              expect: "The new sensor is synced and the old one is forgotten."
+# Broadcast-only sensor; the reading is in the advertisement. Generic Access
+# records a connectable surface.
+services:
+  - uuid: "00001800-0000-1000-8000-00805f9b34fb"
+    name: "Generic Access (standard)"
+    notes: >
+      Placeholder connectable surface. The tank reading is broadcast in the
+      manufacturer advertisement (decoded passively; layout in the ESPHome
+      component source).
+    characteristics:
+      - uuid: "00002a00-0000-1000-8000-00805f9b34fb"
+        name: "Device Name"
+        properties: ["read"]
+        notes: "Standard device-name characteristic."
+
+payload_formats:
+  advertisement:
+    description: >
+      Ten bytes after the shared Nordic 0x0059 header (on-air 59 00), which is
+      not Mopeka identity. Accepted sensor type bytes are 0x03, 0x06, 0x08 and
+      0x0C. Bytes 5-9 are not decoded. MAC selection remains required; company
+      ID alone is not identity and must not activate an automatic scan.
+    fields:
+      - index: 0
+        length: 1
+        name: "sensor_type"
+        description: "One of 03 / 06 / 08 / 0C."
+      - index: 1
+        length: 1
+        name: "battery_raw"
+        description: "7-bit raw battery: voltage_V = (byte1 & 0x7F)/32; percent = clamp((voltage_V - 2.2)/0.65*100, 0, 100), truncated to integer."
+      - index: 2
+        length: 1
+        name: "temperature_raw"
+        description: "7-bit raw compensation value raw_t = byte2 & 0x7F; sensor temperature_C = raw_t - 40."
+      - index: 3
+        length: 2
+        name: "level_and_quality"
+        description: "raw_level = byte3 | ((byte4 & 0x3F) << 8), an unsigned 14-bit little-endian level. quality = byte4 >> 6: 3 HIGH, 2 MEDIUM, 1 LOW, 0 ZERO."
+      - index: 5
+        length: 5
+        name: "undecoded"
+        description: "Bytes 5-9 are preserved but not interpreted."
+    example: "03 50 28 e8 c3 00 00 00 00 00"
+    parse_rules:
+      - "Require exactly 10 payload bytes and an accepted type before decoding; reject other lengths rather than reading past the advertisement."
+      - "Temperature-compensated distance_mm = uint32(raw_level * (0.573045 - 0.002822*raw_t - 0.00000535*raw_t^2))."
+      - "The synthetic example decodes to 2.5 V, 46 % battery, 0 C, raw level 1000, HIGH quality and 451 mm."
+
+entities:
+  - platform: "sensor"
+    name: "Tank Level"
+    unit: "%"
+    notes: "Percent of capacity, derived from compensated distance + tank-shape calibration."
+  - platform: "sensor"
+    name: "Distance"
+    unit: "mm"
+    notes: "uint32(raw_level * (0.573045 - 0.002822*raw_t - 0.00000535*raw_t^2)); raw_t = byte2 & 0x7F."
+  - platform: "sensor"
+    name: "Battery"
+    device_class: "battery"
+    unit: "%"
+    notes: "V=(byte1&0x7F)/32; clamp((V-2.2)/0.65*100,0,100), truncated to integer."
+  - platform: "sensor"
+    name: "Sensor Temperature"
+    device_class: "temperature"
+    unit: "C"
+    notes: "(byte2 & 0x7F) - 40; sensor temperature, not ambient-calibrated."
+  - platform: "sensor"
+    name: "Reading Quality"
+    notes: "byte4 >> 6: 3 HIGH, 2 MEDIUM, 1 LOW, 0 ZERO; use to discard unreliable readings."
+
+helpful_urls:
+  - title: "ESPHome — mopeka_pro_check"
+    url: "https://esphome.io/components/sensor/mopeka_pro_check.html"
+    description: "Passive BLE decode: level/distance/temperature/battery/quality and tank calibration."
+  - title: "Mopeka Pro Check quick start manual"
+    url: "https://www.manualslib.com/manual/4121202/Mopeka-Pro-Check.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the Pro Check sensor, and the source of the SYNC-button wake in this spec.
+  - title: "Mopeka Pro Check quick install guide (PDF)"
+    url: "https://m.media-amazon.com/images/I/81IzQcwe5nL.pdf"
+    kind: "manual"
+    description: >
+      The install guide, including the dielectric-grease step that makes readings accurate.

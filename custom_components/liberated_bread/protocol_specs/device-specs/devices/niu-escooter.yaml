@@ -6,11 +6,14 @@ device:
   name: "NIU Electric Scooter"
   manufacturer: "Niu Technologies"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "wifi"
+  category: "vehicle"
   notes: >
     CLOUD-ONLY. This spec exists to record a dependency, not to offer a control
     surface. The scooter reports over cellular to NIU's servers; the app
-    (com.niu.manager) authenticates against NIU's account service and reads
+    authenticates against NIU's account service and reads
     everything back from those servers. There is no documented local path.
 
     `cloud.required: true` is the point of this entry. Every documented
@@ -27,18 +30,42 @@ device:
     working -- which is another way of saying the cloud stack is untouched.
     Fitting one does not free the scooter; it frees the throttle map.
 
-    The scooter also has a BLE link the app uses in proximity. That is the
-    genuinely interesting local-first target and it is NOT publicly documented:
-    no service or characteristic UUIDs, no framing, no pairing flow. The
-    decisive open question is whether it is a full control channel or only a
-    proximity/unlock handshake with everything else deferred to the cloud --
-    that answer determines whether stock-hardware local control is possible at
-    all.
+    STOCK BLE LINK (app-confirmed 2026-08 from static analysis of the vendor
+    app; NOT hardware-tested): the open question above is answered -- the
+    proximity BLE link is a full AES-encrypted local control channel, not a
+    mere unlock handshake. Frames are hex on the wire: 0x5AA5 header,
+    16-bit length, command, data, 8-bit sum checksum, 0x96 tail
+    (per the app's BLE SDK). Payloads are AES-128-ECB encrypted under
+    per-vehicle keys (AES key and block both 16 bytes), after a two-frame
+    password-verify handshake that exchanges random challenges. GATT layout
+    is in `services` below.
+    Per-vehicle flags gate whether the ACC switch, alarm sound and cushion
+    lock are controllable over BLE, over the cloud, or both (per-feature
+    capability flags the app reads for each vehicle).
+
+    THE CATCH: those BLE keys are cloud-issued -- the app fetches them from
+    /v5/smart_key/ble_info into its BLE-key model. The local channel is
+    real and its framing is now documented, but key provisioning is
+    cloud-mediated, so `local_access.status` stays
+    `replacement_hardware` until a cloud-free way to obtain or provision a
+    key is found. The remaining open question has moved from "is BLE a
+    control channel" (yes) to "can keys be provisioned without the cloud"
+    (unknown).
 
     VERIFICATION: `reported` -- hosts and endpoint paths come from maintained
     third-party integrations and independent captures, but none has been
     exercised by us. The original capture work covers DUAL-BATTERY scooters
     only; single-battery response shapes may differ.
+
+    ECU EVIDENCE (2026-07-31): axelmuhr/niu_n1s_ecu is a full Ghidra
+    disassembly of an N1S (V1.x) ECU -- STM32F103 + Neoway M590E GSM/GPRS
+    modem + u-blox MAX-7Q GPS, RS-485 vehicle bus (9600 8N1, frames starting
+    with 0x68), and a persistent ECU-to-cloud TCP link at fk-ecu.niu.com:8888
+    executing server-issued remote commands (lock/unlock, GPS on/off). That
+    ECU generation has NO BLE hardware, so the app's BLE proximity link is a
+    newer-generation feature. The cloud also exposes a remote-command
+    endpoint /v5/cmd/creat (seen in Vxider/NiuDataWidget), and on UQi models
+    the scooter list returns the serial as sn_id instead of sn.
 
     NEVER COMMIT: a real token, account identifier or scooter serial. A token
     grants access to the owner's scooter including its live location, and ride
@@ -60,12 +87,15 @@ device:
         verified: false
         cloud:
           local_alternative: >
-            None known for telemetry. The scooter's own BLE link is
-            undocumented and may be only a proximity handshake, so whether ANY
-            local path exists is an open question -- see local_access. The one
-            shipped local route is replacing the motor controller with an
-            aftermarket Bluetooth unit, which reaches drive parameters only
-            and leaves telemetry, GPS and alarm on the cloud.
+            None known for telemetry. The scooter's own BLE link is now
+            documented as a full AES-encrypted control channel (see
+            device notes and `services`), but its per-vehicle keys are
+            issued by the cloud via /v5/smart_key/ble_info, so it is not
+            yet a cloud-free path -- app-confirmed, not hardware-tested.
+            The one shipped local route is replacing the motor controller
+            with an aftermarket Bluetooth unit, which reaches drive
+            parameters only and leaves telemetry, GPS and alarm on the
+            cloud.
         steps:
           - actor: "user"
             action: "Create or sign in to a NIU account in the vendor app."
@@ -82,17 +112,19 @@ device:
       applicable: false
       effect: >
         No owner-accessible factory reset is documented. Unbinding is an
-        account-side operation performed through the vendor app or NIU
-        support, not a procedure on the vehicle -- which is itself part of the
-        dependency this spec records: the owner cannot unilaterally clear the
-        binding on their own hardware.
+        account-side operation with no on-vehicle procedure: NIU's own
+        support documentation describes self-service in-app unbind by the
+        currently-bound owner (Me tab -> device -> red "Unbind" button ->
+        confirm), which frees the scooter for a new owner. NIU support is
+        only needed when the previous owner is unavailable.
     rejoin:
       requires_factory_reset: false
       notes: >
         Not a network binding, so there is no router-replacement question. The
-        equivalent concern is transfer of ownership, which is an account
-        operation and, on current evidence, cannot be completed by the owner
-        alone.
+        equivalent concern is transfer of ownership: an account operation, but
+        one the currently-bound owner can complete self-service in the app;
+        support involvement is only needed when the previous owner is
+        unavailable.
     credentials:
       wifi_passphrase_protection: "not_applicable"
       notes: >
@@ -101,6 +133,50 @@ device:
         bearer token it yields, which grants access to the scooter including
         its live location. Never record a real token, account identifier or
         serial in this repository.
+
+  pairing:
+    required: true
+    confidence: "low"
+    # Low: everything below the cloud API is from static analysis of the
+    # vendor app. No open implementation of the BLE link exists and no
+    # scooter has been connected to.
+    security_mode: "app_layer"
+    bonding: "unknown"
+    pin:
+      source: "vendor_app"
+      notes: >
+        The per-vehicle AES-128 key material the BLE channel runs under. The
+        app fetches it from the cloud's /v5/smart_key/ble_info for the
+        scooter's serial, using the account's bearer token; nothing is shown
+        on the scooter or printed on it, as far as the app reveals. Per-unit,
+        so no value appears here.
+    unpair:
+      supported: "unknown"
+      requires_factory_reset: false
+      notes: >
+        The only documented release is the account-side unbind in the vendor
+        app (setup.factory_reset), which frees the scooter for a new owner.
+        Whether that rotates the BLE key, so a client holding the old one is
+        locked out, is not known.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        The app-derived flow has no step at the scooter: in range, the app
+        connects and runs the password-verify handshake with the key it
+        already holds. Not confirmed against hardware.
+    notes: >
+      Two gates, both cloud-held. The documented surface is NIU's cloud API,
+      which needs an account bearer token and the scooter bound to that
+      account (setup method cloud_account). The stock BLE link is a real
+      local control channel, but before it answers, a client must complete
+      a two-frame random-challenge password-verify exchange under the
+      per-vehicle key, and that key comes only from the cloud (see the
+      services notes for the framing). So nothing here works without NIU's
+      service: a client that has fetched and stored the key might keep
+      working after the cloud is gone, but that is untested, and a scooter
+      whose key was never fetched has no known local route. Whether the
+      scooter additionally demands a link-layer BLE bond is not
+      established, hence bonding "unknown".
 
 cloud:
   required: true
@@ -147,36 +223,59 @@ cloud:
       returns: "Battery detail; dual-battery models report per pack"
       verification: "reported"
     - path: "/motoinfo/overallTally"
-      method: "GET"
+      method: "POST"
       name: "overall_tally"
-      returns: "Lifetime totals"
+      returns: "Lifetime totals (POST with sn in the form body; evcc niu.go, ioBroker.niu)"
       verification: "reported"
-    - path: "/v5/track/list/v2"
+      notes: >
+        The vendor app itself calls the same data at /v5/motor/overallTally
+        (POST with JSON body {sn}). Both endpoints are live; neither has
+        been exercised by us, so this entry keeps its third-party path and
+        the v5 variant is listed separately below.
+    - path: "/v5/motor/overallTally"
+      method: "POST"
+      name: "overall_tally_v5"
+      returns: "Lifetime totals -- the vendor app's own path for overall_tally (POST with JSON body {sn}; app-confirmed, not exercised by us)"
+      verification: "reported"
+    - path: "/v5/smart_key/ble_info"
       method: "GET"
+      name: "ble_key_info"
+      returns: "Per-scooter BLE key provisioning data (BLE MACs and key software versions, parsed into the app's BLE-key model) -- the credentials the stock BLE control channel requires"
+      verification: "reported"
+      notes: >
+        GET with sn as a query parameter (the app's helper appends the
+        params to the URL). This is the cloud-mediated key source that keeps the
+        stock BLE link out of cloud-free local control. Record the shape
+        only -- never a real key, MAC or serial.
+    - path: "/v5/track/list/v2"
+      method: "POST"
       name: "track_list"
-      returns: "Ride/track history (personal movement data)"
+      returns: "Ride/track history, POST with JSON body {sn, index, pagesize} (personal movement data)"
       verification: "reported"
 
 local_access:
   status: "replacement_hardware"
   summary: >
-    No local path on stock hardware today. The scooter's own BLE link is
-    undocumented, and the only shipped route to local control is swapping the
-    motor controller for an aftermarket Bluetooth one -- which frees the drive
-    parameters and nothing else.
+    No cloud-free local path on stock hardware today. The scooter's own BLE
+    link is now documented (see `services`) as a full AES-encrypted control
+    channel, but its per-vehicle keys are issued by NIU's cloud
+    (/v5/smart_key/ble_info), so stock local control still depends on the
+    vendor service. The only shipped cloud-free route to local control is
+    swapping the motor controller for an aftermarket Bluetooth one -- which
+    frees the drive parameters and nothing else.
   covers:
     - "motor drive parameters via the replacement controller's own BLE app: maximum speed, acceleration, per-mode speed limits, current/amperage, battery configuration"
   not_covered:
     - "telemetry, position and ride history -- still read from NIU's cloud"
     - "GPS tracking and the alarm system -- the vendor advertises these as continuing to work unchanged, i.e. still cloud-tethered"
-    - "the stock scooter's own BLE link, which remains undocumented either way"
+    - "the stock scooter's own BLE control channel, whose framing is documented but whose keys remain cloud-issued, so it is not a cloud-free path (app-confirmed, not hardware-tested)"
   hardware:
     - name: "NIU Bluetooth Controller"
       vendor: "escootparts.com"
       url: "https://escootparts.com/product/niu-bluetooth-controller/"
       role: "replacement_part"
       replaces: "stock motor controller"
-      fits: "N1S, N1, NQi Sport, NQi, UQi GT, UQi+, MQi+, M+ (several amperage variants)"
+      fits: "UQI+, UQIGT, MQI+, NQI/N1S, MQIL (per the live product page; N1, NQi Sport and M+ are no longer listed)"
       reversible: true
       notes: >
         Sold as a performance part -- higher amperage to the motor -- with
@@ -187,6 +286,113 @@ local_access:
         consequences. The stock controller can be refitted.
       verification: "reported"
   notes: >
-    If the stock BLE link turns out to be a full control channel, this device
-    moves to `bridge_hardware` or `native` and this whole section shrinks.
-    Establishing that is the single highest-value experiment for this target.
+    The stock BLE link has turned out to be a full control channel, but its
+    keys are cloud-issued, so `replacement_hardware` stands: this device
+    moves to `bridge_hardware` or `native` only once a cloud-free way to
+    obtain or provision BLE keys is established. That -- not the framing,
+    which is documented -- is now the single highest-value experiment for
+    this target. Factory reset likewise remains open: the app offers no
+    on-vehicle reset procedure (see `device.setup.factory_reset`).
+
+services:
+  - uuid: "8ec94e30-f315-4f60-9fb8-838830daea50"
+    name: "NIU BLE control (variant ea50, app bleVer 10)"
+    notes: >
+      Stock scooter control channel. The app probes three service variants
+      in order -- ...daea50, ...daea51, ...daea52 -- and labels them bleVer
+      10, 20 and 21 respectively (per its BLE connection module); all three
+      share the same characteristic layout, so only the service UUID's last
+      byte changes between the entries below. Frames on the write
+      characteristic are hex: 0x5AA5 header, 16-bit length, command, data,
+      8-bit sum checksum, 0x96 tail, with AES-128-ECB encrypted payloads
+      after a two-frame random-challenge password-verify handshake. On
+      bleVer >= 20 an optional HID service
+      00001812-0000-1000-8000-00805f9b34fb is also used. App-confirmed by
+      static analysis of the vendor app, not hardware-tested; keys are
+      cloud-issued via
+      /v5/smart_key/ble_info, see device notes.
+    characteristics:
+      - uuid: "8ec94e31-f315-4f60-9fb8-838830daea50"
+        name: "control_notify"
+        properties: ["notify"]
+        encryption:
+          algorithm: "aes-128-ecb"
+          key_derivation: "device-specific"
+        framing:
+          checksum: "sum"
+      - uuid: "8ec94e32-f315-4f60-9fb8-838830daea50"
+        name: "control_write"
+        properties: ["write"]
+        encryption:
+          algorithm: "aes-128-ecb"
+          key_derivation: "device-specific"
+        framing:
+          checksum: "sum"
+  - uuid: "8ec94e30-f315-4f60-9fb8-838830daea51"
+    name: "NIU BLE control (variant ea51, app bleVer 20)"
+    notes: >
+      Second probed variant -- same layout as the ea50 service above; only
+      the last UUID byte differs.
+    characteristics:
+      - uuid: "8ec94e31-f315-4f60-9fb8-838830daea51"
+        name: "control_notify"
+        properties: ["notify"]
+        encryption:
+          algorithm: "aes-128-ecb"
+          key_derivation: "device-specific"
+        framing:
+          checksum: "sum"
+      - uuid: "8ec94e32-f315-4f60-9fb8-838830daea51"
+        name: "control_write"
+        properties: ["write"]
+        encryption:
+          algorithm: "aes-128-ecb"
+          key_derivation: "device-specific"
+        framing:
+          checksum: "sum"
+  - uuid: "8ec94e30-f315-4f60-9fb8-838830daea52"
+    name: "NIU BLE control (variant ea52, app bleVer 21)"
+    notes: >
+      Third probed variant -- same layout as the ea50 service above; only
+      the last UUID byte differs.
+    characteristics:
+      - uuid: "8ec94e31-f315-4f60-9fb8-838830daea52"
+        name: "control_notify"
+        properties: ["notify"]
+        encryption:
+          algorithm: "aes-128-ecb"
+          key_derivation: "device-specific"
+        framing:
+          checksum: "sum"
+      - uuid: "8ec94e32-f315-4f60-9fb8-838830daea52"
+        name: "control_write"
+        properties: ["write"]
+        encryption:
+          algorithm: "aes-128-ecb"
+          key_derivation: "device-specific"
+        framing:
+          checksum: "sum"
+  - uuid: "00004e30-004b-4f39-4242-4d4e5826574a"
+    name: "NIU BLE control (legacy UUID set)"
+    notes: >
+      An older service/characteristic triplet also present in the app's
+      constants: 00004e30/00004e31/00004e32, all under
+      -004b-4f39-4242-4d4e5826574a. No probed usage of this set was found
+      anywhere in the app's connection path, so the
+      notify/write roles are not assigned here -- which generation of
+      scooter exposes it is an open question.
+
+helpful_urls:
+  - title: "marcelwestrahome/home-assistant-niu-component (HACS)"
+    url: "https://github.com/marcelwestrahome/home-assistant-niu-component"
+    description: "HACS custom component surfacing NIU scooter telemetry in Home Assistant (cloud API)."
+  - title: "NIU NQi Sport user manual (PDF)"
+    url: "https://files.scooterhacking.org/documents/manuals/scooters/Niu/NQi%20Sport%20Manual%20ENG.pdf"
+    kind: "manual"
+    description: >
+      English manual for the NQi Sport, mirrored by the ScooterHacking community.
+  - title: "NIU NQi GTS user manual"
+    url: "https://www.manualslib.com/manual/2036845/Niu-Nqi-Gts.html"
+    kind: "manual"
+    description: >
+      Vendor manual for the GTS.

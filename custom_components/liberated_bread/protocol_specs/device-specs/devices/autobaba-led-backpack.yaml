@@ -5,30 +5,69 @@
 device:
   name: "AUTOBABA LED Backpack"
   manufacturer: "LOY SPACE / popled.cn"
-  manufacturer_status: "abandoned"
+  manufacturer_status: "active"
+  testing:
+    status: verified
+    detail: minimally-verified
+    notes: >
+      On 2026-11-07 this project used the documented FFF2/FFF1 path on one
+      64x64 unit for a device-information query, a reversible brightness
+      7-to-6-to-7 test, a read-only telecontrol query, and static plus
+      eight-frame raw-GIF uploads. All required ACKs were sequence-matched,
+      checksum-valid and status zero. Power, rotation, playback and deletion
+      commands, password behavior, factory reset and the secondary maintenance
+      service were not exercised.
   protocol: "ble"
+  category: "display"
+  category_hierarchy: ["display", "led_matrix"]
   notes: >
-    Programmable full-color LED backpack screen. Uses the LOY SPACE / popled.cn protocol
-    (identical to NYAN GEAR). Supports BLE and Wi-Fi (AP mode, SSID starts with "YS",
-    default password 12345678, UDP port 9090).
-    BLE device name starts with "YS" or "TL".
-    Packet format: [0xAA, 0x55, addr_hi, addr_lo, len_hi, len_lo, sno_hi, sno_lo, flags, type, ...payload].
-    Commands are JSON-based, serialized to binary TLV packets.
-    Images sent as 24-bit uncompressed BMP.
-    Supports multiple resolutions: 16x16, 32x16, 32x32, 48x28, 64x20, 64x64, 96x128, 160x32, 192x40.
-    Backend API: store-cdn.popled.cn.
-    Sliding window ACK protocol with max window size 3-10.
-    BLE transport: commands are JSON objects serialized into framed binary packets
-    with a 0xAA55 magic header (bytes AA 55) + 2 reserved + little-endian uint16
-    payload length, then the JSON bytes; chunked at ~180 bytes/write. Regular JSON
-    commands carry NO checksum (firmware images use MD5 separately).
-    CONFIDENCE: HIGH — service/char UUIDs, name prefixes and command JSON verified in
-    the uni-app app-service.js bundle (serviceId 0000FFF0, WriteId 0000FFF2,
-    NotifyId 0000FFF1; header magic constant present).
+    Programmable full-color LED backpack screen using the LOY SPACE /
+    popled.cn protocol family (shared with NYAN GEAR). BLE is established;
+    whether this particular backpack also has Wi-Fi is unknown. BLE device
+    name starts with "YS" or "TL", which identifies only the platform, not
+    the reseller, controller revision or matrix geometry. A LOY-prefixed
+    advertisement belongs to loypro-led-display.yaml, not this spec.
+
+    Commands use checksummed AA 55 FF FF frames with a little-endian length,
+    sequence, flags/mode and binary TLV records. A stream builder can add a
+    separate outer u16 record length, but an individual GATT write must not
+    blindly prepend it. TLV value lengths are one byte below 0x80, 0x81 plus
+    one byte for 128-255, or 0x82 plus a little-endian u16 for 256 and above.
+    Thus 81 c4 means a 196-byte value, not a magic constant. Normal app
+    writes start around 180 bytes, with larger MTU-dependent paths; resource
+    data is normally split at 960 bytes with a 997-byte TLV limit and a
+    little-endian u16 resource chunk count (hardware-measured; earlier
+    source reading said big-endian).
+
+    Live validation on one unit established little-endian 64x64 panel
+    dimensions, the 20-byte device-information query, brightness values 6 and
+    7 with status-zero ACKs, a read-only telecontrol reply, and raw-GIF static
+    and eight-frame uploads. The simplified raw-GIF route used 196-byte value
+    chunks inside 243-byte GATT writes at MTU 247. Those observations do not
+    make that route or chunk size universal across other LOY/YS firmware.
+
+    Backend API: store-cdn.popled.cn. Sliding-window ACK and app-side JSON
+    command shapes are documented below, but the JSON itself never crosses
+    the link. Source evidence is LOY SPACE Android 1.2.19 plus public client
+    projects and the 2026-11-07 live sessions. Commands without an explicit
+    confirmed verification marker remain reported.
   identification:
-    local_name_prefix: "YS"
-    service_uuids:
-      - "0000fff0-0000-1000-8000-00805f9b34fb"
+    # FAMILY FALLBACK. Every LOY SPACE / popled.cn panel advertises "YS" (or
+    # "TL") plus a serial suffix and the 0xFFF0 service, whichever app it was
+    # sold with -- there is nothing on the air that tells an AUTOBABA
+    # backpack from a NYAN GEAR bag or an LED space YSP-001 panel, and the
+    # protocol is the same. This spec is the one that claims the scan
+    # signals; nyan-bt-image-controller and led-space describe their
+    # products but deliberately state no BLE identification of their own.
+    local_name_prefixes: ["YS", "TL"]
+    notes: >
+      The advertised name is the prefix followed by a device serial; the
+      vendor apps filter on the ["YS", "TL"] prefix list and nothing else.
+      A match means "a LOY SPACE platform panel", not this SKU. Select a
+      freshly discovered device by exact advertised name plus FFF0 when
+      several units may be present. A live unit appeared at a different
+      random-format address after an earlier address-based connection failed,
+      so do not persist a stale MAC as identity.
 
   discovery:
     methods:
@@ -36,31 +75,30 @@ device:
         ble:
           local_name:
             match: "prefix"
-            value: "YS"
-          service_uuids:
-            - "0000fff0-0000-1000-8000-00805f9b34fb"
+            values: ["YS", "TL"]
     identity:
-      stable_keys: ["address"]
+      stable_keys: ["local_name"]
       display: "local_name"
     static_ip_required: false
 
   setup:
     required: false
-    confidence: "medium"
+    confidence: "high"
     notes: >
       The vendor app advertises WiFi support for this product family, but the
       documented control path is BLE only and needs no provisioning. If a WiFi
       mode exists on a given unit it has not been captured here.
     methods:
       - type: "ble_direct"
-        verified: false
+        verified: true
         description: >
           No provisioning step: the device advertises as soon as it is powered
           on and accepts a connection from any central. There is no account, no
           network credential exchange and no pairing PIN, so a replacement
-          client only has to scan, connect and write.
+          client only has to scan, connect and write. Verification covers the
+          2026-11-07 information/brightness/telecontrol queries and uploads.
         ble:
-          advertised_name: "YS"
+          advertised_name: "YS<serial> (or TL<serial>)"
           pairing_required: false
         steps:
           - action: "Power the device and scan for its advertisement."
@@ -97,42 +135,67 @@ device:
       notes: >
         Anything within radio range can connect and issue commands. Physical
         proximity is the only access control.
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 # Custom consumer-side handler: JSON command serialization into the popled 0xAA55
-# framed transport (shared with the NYAN BT Image Controller). Declarative.
+# framed binary-TLV transport (shared with the NYAN BT Image Controller). Declarative.
 protocol_handler: "popled_json"
 
-# Full-color image / animation upload (device-reported resolution may differ;
-# app converts GIF/PNG/video to the device's native frame format).
+# Full-color image / animation upload. Query the panel before choosing a size;
+# app converts source media to its native resource format.
 features:
   - type: "image_upload"
     format: "gif"
-    max_width: 32
-    max_height: 16
+    max_width: 192
+    max_height: 128
+    resolution_source: "device_reported"
+    animation: true
+    verification: "reported"
+    notes: >
+      The 192x128 platform bounds and feature are source-derived. Hardware
+      confirmation is limited to the tested unit and its reported geometry;
+      the independently confirmed raw-GIF upload evidence remains under
+      protocol_details.raw_gif_upload. Read panel TLV
+      0x1b: after its leading panel-data-type byte, width and
+      height are little-endian u16 values. The tested unit reported 64x64 and
+      accepted a static GIF and an eight-frame GIF using 196-byte value chunks
+      inside 243-byte GATT writes at MTU 247. This validates the simplified
+      raw-GIF route on that unit only, not every LOY/YS firmware.
 
 services:
   - uuid: "0000fff0-0000-1000-8000-00805f9b34fb"
     name: "LOY SPACE BLE Service"
     characteristics:
       - uuid: "0000fff1-0000-1000-8000-00805f9b34fb"
-        name: "Notify / Write"
-        properties: ["read", "write", "notify"]
-        framing:
-          length_prefix: true
-          max_chunk_size: 180
+        name: "Notify"
+        properties: ["notify"]
         notes: >
-          NotifyId in app-service.js. 0xAA55 header + 2 reserved + LE uint16 length
-          frame; no checksum on JSON commands. Evidence: common module b8e6 get_pkt_data.
+          Display acknowledgements and TLV responses. Live GATT discovery
+          confirmed notify on 2026-11-07. Subscribe before sending a display
+          query. Reassemble AA55 frames by their declared length; one
+          notification is not necessarily one complete frame.
 
       - uuid: "0000fff2-0000-1000-8000-00805f9b34fb"
         name: "Write"
-        properties: ["write"]
+        properties: ["write_without_response"]
         framing:
-          length_prefix: true
-          max_chunk_size: 180
+          length_prefix: false
         notes: >
-          WriteId in app-service.js. JSON commands are wrapped as
-          {"cmd": <command>, "sno": <sequence>} and framed with the 0xAA55 header.
-          checksum OMITTED: none on regular JSON commands (firmware uses MD5).
+          Display-command writes. Live GATT discovery confirmed only
+          write-without-response on 2026-11-07; use response=False. App-side
+          commands are JSON objects wrapped as {"cmd": <command>,
+          "sno": <sequence>}, serialized to binary TLV before send. A stream
+          builder can add an outer u16 record length, but do not blindly
+          prepend it to an individual GATT write. The AA55 frame itself
+          carries a little-endian additive checksum of every preceding byte.
+          The app initially uses 180-byte writes, while the validated raw-GIF
+          route used 243-byte writes at MTU 247; the maximum is unknown, so no
+          fixed max_chunk_size is declared.
         commands:
           power_toggle:
             description: 'Toggle screen power. JSON: {"cmd":{"power":{"type":0}},"sno":N}'
@@ -141,14 +204,16 @@ services:
               key: "cmd.power.type"
               value_type: "int"
           set_brightness:
-            description: 'Set brightness 0-15. JSON: {"cmd":{"light":{"type":0,"value_fix":N}},"sno":N}'
+            description: 'Set fixed brightness 1-15. JSON: {"cmd":{"light":{"type":0,"value_fix":N}},"sno":N}. Values 6 and 7 were hardware-confirmed; the app maps zero to 15, but zero was not tested.'
             encoding: "json"
+            verification: "confirmed"
             payload:
               key: "cmd.light.value_fix"
               value_type: "int"
           get_device_info:
-            description: 'Query device info. JSON: {"cmd":{"get":"dev_info"},"sno":N}'
+            description: 'Query device, panel, power and brightness information. The source-derived dev_info_all query and little-endian geometry reply were hardware-confirmed. JSON: {"cmd":{"get":"dev_info"},"sno":N}'
             encoding: "json"
+            verification: "confirmed"
             payload:
               key: "cmd.get"
               value_type: "string"
@@ -177,11 +242,130 @@ services:
               key: "cmd.rotate"
               value_type: "int"
           play_program:
-            description: 'Play a program by index. JSON: {"cmd":{"pgm_play":{"model":0,"index":N}},"sno":N}'
+            description: >
+              Play a program by index. This uni-app binding sends the
+              single-slot form: {"cmd":{"pgm_play":{"model":0,"index":N}},
+              "sno":N}. The sibling com.yj.led (LED space) binding sends
+              pgm_play with the full 60-slot ids_pro array instead — both are
+              real JSON shapes for the same LOY SPACE pgm_play opcode across
+              app versions (see led-space.yaml play_program). On the wire,
+              hardware-verified RE (samrodrigues/loy-space-protocol) shows
+              program selection is a single zero-based slot index.
             encoding: "json"
             payload:
               key: "cmd.pgm_play.index"
               value_type: "int"
+
+  - uuid: "5833ff01-9b8b-5191-6142-22a4536ef123"
+    name: "Secondary vendor service (role unverified)"
+    notes: >
+      Present in live discovery, but not used by the analyzed LOY SPACE
+      display path. A public DCloud profile calls this family SBH OTA;
+      BanlanX research describes authenticated/ELS control on other firmware.
+      Other LOY SPACE panel research also leaves this channel unused. Those
+      are possible roles on other hardware, not evidence of this backpack's
+      role. Do not send display, authentication or firmware commands here.
+      Its protocol, accepted images and recovery path are unknown.
+    characteristics:
+      - uuid: "5833ff02-9b8b-5191-6142-22a4536ef123"
+        name: "Secondary write (role unverified)"
+        properties: ["write"]
+        notes: "Live-confirmed property. This is a response write, unlike FFF2."
+      - uuid: "5833ff03-9b8b-5191-6142-22a4536ef123"
+        name: "Secondary notification (role unverified)"
+        properties: ["notify"]
+        notes: "Live-confirmed property. No subscription or command was attempted."
+
+initialization:
+  - characteristic: "0000fff1-0000-1000-8000-00805f9b34fb"
+    subscribe: true
+    notes: "Open display replies before any information query or display command."
+
+protocol_details:
+  panel_discovery:
+    verification: "confirmed"
+    query_name: "get_device_info"
+    source_derived_query_hex: "aa 55 ff ff 0e 00 01 00 c1 03 0a 00 1b 00 04 00 06 00 ff 03"
+    query_notes: >
+      Source-derived 20-byte query with example sequence 1, now validated on
+      the supplied unit. Subscribe to FFF1 first and use FFF2 without
+      response. The real client increments its sequence counter. A complete
+      checksum-valid 151-byte reply arrived with matching sequence. Device-
+      information TLV 0x0a reports identity/model/version and capabilities;
+      panel TLV 0x1b has a leading panel-data-type byte followed by
+      little-endian width and height, which decoded to 64x64. Power TLV 0x04
+      returned type 1 and brightness TLV 0x06 returned fixed value 7.
+    observed_reply:
+      frame_bytes: 151
+      declared_length: 145
+      width: 64
+      height: 64
+      width_height_endian: "little"
+      brightness: 7
+      capabilities: ["pwd", "remote", "FONT:en_US04", "HS"]
+      car_linkage: false
+      note: "The pwd token denotes support, not whether a password is configured. Unit-specific identity and CID values are deliberately omitted."
+    tlv_length_encoding:
+      short: "LL below 0x80: LL bytes"
+      extended_8: "81 LL: LL bytes (128-255)"
+      extended_16: "82 LL LH: little-endian u16 length (256 and above)"
+      example: "13 81 c4 = type 0x13 with a 196-byte value"
+    resource_framing:
+      normal_resource_chunk_bytes: 960
+      max_tlv_bytes: 997
+      # Measured 2026-11-08 on a YS<serial> (firmware V2.8.8#V01, 64x64): a
+      # four-chunk upload was accepted and shown with the count sent as
+      # `04 00`. This read "big-endian uint16" before that measurement.
+      resource_chunk_count: "little-endian uint16"
+      transport_initial_write_bytes: 180
+      note: "Logical resource chunks are not GATT writes; larger MTU-dependent paths exist."
+  brightness_write:
+    verification: "confirmed"
+    tlv: "06 02 00 <level>"
+    app_range: [1, 15]
+    zero_behavior: "The app replaces zero with 15; zero was not tested."
+    tested_values: [6, 7]
+    set_6_example_hex: "aa 55 ff ff 0a 00 02 00 c1 02 06 02 00 06 da 03"
+    restore_7_example_hex: "aa 55 ff ff 0a 00 03 00 c1 02 06 02 00 07 dc 03"
+    ack: "Mode 82 with matching sequence and status 0; a later information reply confirmed the restored value 7."
+  raw_gif_upload:
+    verification: "confirmed"
+    mtu: 247
+    value_chunk_bytes: 196
+    gatt_write_bytes: 243
+    packet_overhead_bytes: 47
+    simplified_packet_layout: "aa55ffff || one-byte length || index || 27-byte sequence || total_chunks || index || c4000013 || 81c4 || 196-byte padded GIF payload || little-endian u16 checksum"
+    length_and_checksum:
+      length: "One byte: 236 data bytes + 1 = 0xed"
+      checksum: "Little-endian u16 sum of magic, length and all 236 data bytes"
+      note: "This simplified raw-GIF packet uses a one-byte length, unlike the richer AA55 query/control frames with a two-byte little-endian length."
+    chunk_prefix:
+      index: "00 <chunk_index> 00"
+      sequence_hex: "c1020901010c01000d01000e0100140301090a11040001000a1207"
+      total_chunks: "One byte, must equal the actual number of packets"
+      index_repeat: "00 <chunk_index> 00"
+      constant_2_hex: "c4000013"
+      payload_length_marker: "81c4 (extended length marker for the 196-byte value)"
+    final_partial_chunk: "Pad with zero bytes to exactly 196 bytes; do not emit a short final chunk or change 81c4"
+    worked_chunk_hex: "aa55ffffed000000c1020901010c01000d01000e0100140301090a11040001000a120703000000c400001381c4474946383961000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d09"
+    worked_chunk_fields:
+      index: 0
+      total_chunks: 3
+      payload: "ASCII GIF89a followed by 190 zero bytes"
+      length: 0xed
+      checksum_little_endian: 0x0d09
+    ready_example_hex: "aa 55 ff ff 0a 00 09 00 c1 02 08 02 00 00 dd 03"
+    finalize_example_hex: "aa 55 ff ff 0b 00 0f 00 c1 02 36 03 01 00 00 14 04"
+    sequence: "Send READY, then chunks in ascending index order and wait for status 0 after each, then FINALIZE and require status 0."
+    static: "427-byte, one-frame GIF accepted in three chunks."
+    animated: "4558-byte, eight-frame GIF accepted in 24 chunks at 200 ms per frame. A separate three-frame, 4396-byte pride sequence completed 23 chunks and visibly changed frames."
+    ack: "READY, every chunk and FINALIZE returned mode 82, matching sequence and status 0. A device-originated mode-06 notification was also observed and left undecoded."
+  telecontrol:
+    verification: "confirmed"
+    query_tlv_hex: "34 03 02 aa bc"
+    model_ex: 43711
+    ordinary_button_program_ids: [76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92]
+    note: "Seventeen ordinary button mappings were decoded. Four special records remain uninterpreted. remote was present and car_linkage absent, so this is not accelerometer or vehicle-trigger evidence."
 
 entities:
   - platform: "light"
@@ -189,3 +373,24 @@ entities:
     features: ["brightness"]
     commands:
       set_brightness: "set_brightness"
+
+remaining_unknowns:
+  - >
+    Whether any scan-time signal separates the LOY SPACE, NYAN GEAR and LED
+    space products: all three apps filter on the same ["YS", "TL"] name
+    prefixes and the same 0xFFF0 service, and no capture of a NYAN or
+    YSP-001 unit's advertisement exists to compare against. Until one does,
+    this spec is the family fallback and a YS*/TL* panel resolves here.
+    The dev_info reply (dev_model) after connect is the likely discriminator.
+  - "Exact controller revision, official-app initialization and maximum MTU, complete accepted brightness range, power/rotation/playback/deletion behavior, and status-code meanings beyond success 0."
+  - "The official richer TLV/BMP resource dialect, maximum raw-GIF size, special telecontrol-record meanings, and color-channel/orientation behavior on other firmware. Static and animated raw GIFs are confirmed only on the tested 64x64 unit."
+  - "Whether a password is configured, and the authentication flow when one is. The pwd capability token alone does not answer this."
+  - "The 5833ff service is shared with unrelated products and is not an AUTOBABA identifier. SBH OTA and authenticated/ELS roles are described on other hardware, but this backpack's role, commands, accepted images and recovery path are unknown."
+  - "Accelerometer or vehicle-trigger support is unproven: the unit reported remote but not car_linkage, and only remote-button mappings were captured."
+
+helpful_urls:
+  - title: "LOY SPACE app (Google Play)"
+    url: "https://play.google.com/store/apps/details?id=com.yskd.loywf"
+    kind: "vendor_support"
+    description: >
+      The vendor app's listing, which is the only vendor-published documentation this hardware has — the backpacks themselves ship with no manual and no brand.

@@ -175,6 +175,14 @@ class SSDPScanner:
                     seen_usns.add(usn)
                 if not location or location in found:
                     continue
+                if not _answers_named_target(headers.get("st"), targets):
+                    continue
+                query_path = method.extensions.get("query_path")
+                if query_path:
+                    # Identity lives in a document of its own, not at LOCATION.
+                    location = urljoin(location, str(query_path))
+                    if location in found:
+                        continue
                 device = await _device_from_location(
                     location, method, addr[0], self.discovery
                 )
@@ -337,10 +345,9 @@ async def _device_from_location(
     # search targets.  Check the parsed deviceType (variant) against the
     # non-wildcard search targets.
     variant = identity.get("variant", "")
-    known_targets = [
-        t for t in method.search_targets
-        if t != "ssdp:all"
-    ]
+    # Vendor targets such as roku:ecp are not device types, so there is nothing
+    # to compare; _answers_named_target has already checked those.
+    known_targets = [t for t in method.search_targets if _is_device_type(t)]
     # Fail closed: if we have known targets but no variant could be parsed,
     # reject the device rather than leaking non-matching UPnP results.
     if known_targets and not variant:
@@ -383,6 +390,18 @@ async def _device_from_location(
         control_urls=control_urls,
         raw_info=raw_info,
     )
+
+
+def _is_device_type(target: str) -> bool:
+    return target.lower().startswith("urn:") and ":device:" in target.lower()
+
+
+def _answers_named_target(answered: str | None, targets: list[str]) -> bool:
+    """Check a reply's ST for specs identified by a vendor search target alone."""
+    named = {target.lower() for target in targets if target != "ssdp:all"}
+    if not named or any(_is_device_type(target) for target in named):
+        return True
+    return (answered or "").lower() in named
 
 
 async def _fetch_location_xml(location: str) -> str | None:

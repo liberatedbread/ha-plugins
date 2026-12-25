@@ -58,8 +58,7 @@ class LiberatedBreadBinarySensorEntity(LiberatedBreadEntity, BinarySensorEntity)
 
     @property
     def is_on(self) -> bool | None:
-        value = self.mapped_state("value")
-        return None if value is None else bool(value)
+        return self.mapped_is_on()
 
 
 class LiberatedBreadWifiBinarySensorEntity(

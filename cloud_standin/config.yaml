@@ -1,0 +1,66 @@
+---
+version: 0.1.0
+slug: cloud_standin
+name: Cloud Stand-In
+description: Redirects dead vendor clouds to this machine and answers for them
+url: https://github.com/liberatedbread/ha-plugins/tree/main/cloud_standin
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: manual
+# Redirects are scoped by client address, which a bridged network would hide.
+host_network: true
+homeassistant_api: true
+options:
+  dns_enabled: true
+  upstream_dns: []
+  redirects: []
+  ntp_enabled: false
+  time_hosts:
+    - pool.ntp.org
+    - time.nist.gov
+  aria_enabled: false
+  aria_clients: []
+  aria_units: kg
+  aria_users: []
+  juicebox_enabled: false
+  juicebox_ports:
+    - 8042
+    - 8047
+  sengled_enabled: false
+  sengled_broker_port: 8883
+  debug_logging: false
+schema:
+  lan_address: str?
+  dns_enabled: bool
+  upstream_dns:
+    - str
+  redirects:
+    - host: str
+      target: str?
+      subdomains: bool?
+      clients: str?
+  ntp_enabled: bool
+  time_hosts:
+    - str
+  http_port: port?
+  aria_enabled: bool
+  aria_clients:
+    - str
+  aria_units: list(kg|lb|st)
+  aria_users:
+    - id: int(1,)
+      name: str
+      min_weight_kg: float(1,300)
+      max_weight_kg: float(1,300)
+      age: int(1,120)
+      height_cm: float(50,250)
+  juicebox_enabled: bool
+  juicebox_ports:
+    - port
+  sengled_enabled: bool
+  sengled_broker_host: str?
+  sengled_broker_port: port
+  debug_logging: bool

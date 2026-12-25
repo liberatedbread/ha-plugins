@@ -1,0 +1,53 @@
+---
+configuration:
+  lan_address:
+    name: LAN address
+    description: This machine's IPv4 address, which redirected names resolve to. Detected when empty.
+  dns_enabled:
+    name: DNS server
+    description: Listen on port 53. Turn off if another DNS server does the redirecting.
+  upstream_dns:
+    name: Upstream DNS servers
+    description: >-
+      IP addresses that answer everything else. With none set, only redirected
+      names are answered. Never point this back at this machine.
+  redirects:
+    name: Extra redirects
+    description: >-
+      host, plus an optional target (an IPv4 address, or "block"; this machine by
+      default), subdomains, and a comma-separated list of client addresses.
+  ntp_enabled:
+    name: Time server
+    description: Answer NTP on port 123 and redirect the time hosts below to it.
+  time_hosts:
+    name: Time hosts
+    description: NTP names to redirect, including their subdomains.
+  http_port:
+    name: HTTP port
+    description: Default 80. The Aria scale always uses port 80.
+  aria_enabled:
+    name: Fitbit Aria (FB201)
+    description: Receive weigh-ins from the original Aria scale.
+  aria_clients:
+    name: Aria scale addresses
+    description: Required. Only these addresses have www.fitbit.com redirected.
+  aria_units:
+    name: Aria display units
+  aria_users:
+    name: Aria users
+    description: The scale picks a user by weight range, so keep the ranges from overlapping.
+  juicebox_enabled:
+    name: Enel X JuiceBox
+    description: Read-only charger telemetry. Never changes the charging current.
+  juicebox_ports:
+    name: JuiceBox UDP ports
+  sengled_enabled:
+    name: Sengled Wi-Fi bulbs
+    description: Tell re-provisioned bulbs where your MQTT broker is.
+  sengled_broker_host:
+    name: Sengled broker address
+    description: Defaults to this machine.
+  sengled_broker_port:
+    name: Sengled broker TLS port
+  debug_logging:
+    name: Debug logging

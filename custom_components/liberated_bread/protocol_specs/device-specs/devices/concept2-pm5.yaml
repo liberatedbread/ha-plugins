@@ -1,0 +1,412 @@
+# Concept2 Performance Monitor 5 (PM5) — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; clean-room — derived facts only):
+#   - Concept2's own "PM Bluetooth Smart Communication Interface Definition"
+#     rev 1.30 (vendor-published) + the companion CSAFE definition.
+
+device:
+  name: "Concept2 Performance Monitor 5 (PM5)"
+  manufacturer: "Concept2, Inc."
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The custom base UUID, the
+      three services and their characteristics, and the CSAFE-over-control-point
+      design are paraphrased from Concept2's own published PM5 BLE interface
+      definition (rev 1.30).
+  protocol: "ble"
+  category: "fitness"
+  notes: >
+    The PM5 is the Performance Monitor on Concept2's RowErg, SkiErg and BikeErg.
+    Concept2 PUBLISHES its BLE interface specification, so this is a friendly
+    documented_api target: pure peer-to-peer BLE (the PM5 is the peripheral),
+    no cloud, no account.
+
+    CUSTOM BASE UUID: CE06xxxx-43E5-11E4-916C-0800200C9A66, where `xxxx` is the
+    16-bit identifier that varies per service/characteristic. The PM advertises
+    the base UUID in its scan response; the GAP device name (0x2A00) reads
+    "PM5 <serial>".
+
+    SERVICES (on the C2 base UUID):
+      0x0010 Device Information — model 0x0011, serial 0x0012, hardware rev 0x0013,
+             firmware rev 0x0014, manufacturer 0x0015 ("Concept2"), erg machine
+             type 0x0016, ATT MTU 0x0017, LL DLE 0x0018
+      0x0020 Control — receive 0x0021 (WRITE, a CSAFE command frame TO the PM),
+             transmit 0x0022 (READ/notify, the CSAFE response FROM the PM)
+      0x0030 Rowing — general status 0x0031 (19 B), additional-status-1 0x0032
+             (17 B), additional-status-2 0x0033 (20 B), plus stroke/split/force
+             characteristics 0x0035-0x003B
+    Workouts are set up and queried by writing CSAFE command frames to the
+    control receive characteristic; live metrics stream on the Rowing service
+    notifications. On Android an extra multiplexed characteristic packs several
+    status characteristics into one; the FIRST payload byte identifies which
+    status payload follows.
+
+  openness:
+    status: "documented_api"
+    reverse_engineered: false
+    upstream_docs:
+      - url: "https://www.concept2.com/service/monitors/pm5"
+        title: "Concept2 — PM5 software / Bluetooth interface definition"
+        covers: "The PM5 BLE interface definition (services, characteristics, CSAFE control) and the CSAFE command spec."
+    notes: >
+      Concept2 publishes the interface definition; nothing here was reverse-
+      engineered. The CSAFE command set carried inside the control characteristics
+      is a separate published Concept2 document.
+
+  identification:
+    local_name_prefix: "PM5"
+
+  discovery:
+    methods:
+      - type: "ble_scan"
+        ble:
+          local_name:
+            match: "prefix"
+            value: "PM5"
+          service_uuids:
+            - "ce060010-43e5-11e4-916c-0800200c9a66"
+        notes: >
+          The PM advertises the C2 base UUID in its scan response and its GAP
+          name reads "PM5 <serial>". Filter by the name prefix or the base UUID.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "high"
+    notes: >
+      No auth keys or pairing secret: enable wireless on the monitor's menu
+      (More Options -> Turn Wireless ON) and connect. Confidence high — read
+      directly from the vendor spec.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          On the PM5, turn wireless on. Scan for "PM5 <serial>", connect,
+          subscribe to the Rowing service notifications, and write CSAFE command
+          frames to the control receive characteristic (0x0021) reading responses
+          on 0x0022.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "On the PM5, More Options -> Turn Wireless ON."
+            actor: "user"
+          - action: "Connect, subscribe to Rowing notifications (0x0031/0x0032/0x0033), read Device Info."
+            actor: "client"
+    factory_reset:
+      applicable: true
+      confidence: medium
+      effect: >
+        Wipes every stored workout from the monitor's memory, including the
+        lifetime meters — which for a rower is usually the whole point of the
+        device's history and cannot be recovered afterwards. Settings return
+        to factory defaults.
+      description: >
+        A three-handed gesture: two buttons on the front held while a third,
+        recessed on the back, is pressed and released. Getting it wrong just
+        reboots the monitor, so the confirmation to watch for is the monitor
+        saying it is setting factory defaults — release only then.
+
+        Offload anything worth keeping first. The USB Logbook path can export
+        results to a flash drive before the reset removes them.
+      procedures:
+        - name: "Units and Display held while the rear reset button is pressed"
+          verified: false
+          basis: >
+            Concept2's community forum and the vendor's own PM5
+            troubleshooting pages, which give the same sequence. Not run
+            against a monitor here.
+          power_state: "any"
+          glyph: "generic/press-two-buttons.svg"
+          indicator: "The monitor displays that it is setting factory defaults."
+          steps:
+            - action: "Press and hold both the Units and the Display buttons on the front of the PM5."
+              actor: "user"
+            - action: "While still holding them, press and release the recessed reset button on the back, below and to the right of the battery door."
+              actor: "user"
+            - action: "Keep holding the two front buttons until the monitor says it is setting factory defaults, then release."
+              actor: "user"
+              expect: "Factory-defaults message on the display; all stored results and the lifetime meters are gone."
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "No network membership; a new client connects independently."
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: "No pairing secret; connection is by proximity/user-confirm on the monitor."
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+services:
+  - uuid: "ce060010-43e5-11e4-916c-0800200c9a66"
+    name: "PM5 Device Information (0x0010)"
+    notes: "Model/serial/hardware/firmware/manufacturer and erg machine type."
+    characteristics:
+      - uuid: "ce060012-43e5-11e4-916c-0800200c9a66"
+        name: "Serial number (0x0012)"
+        properties: ["read"]
+        notes: "PM serial (also in the GAP name 'PM5 <serial>')."
+      - uuid: "ce060016-43e5-11e4-916c-0800200c9a66"
+        name: "Erg machine type (0x0016)"
+        properties: ["read"]
+        notes: "1-byte enum: rower / ski / bike."
+  - uuid: "ce060020-43e5-11e4-916c-0800200c9a66"
+    name: "PM5 Control (0x0020)"
+    notes: "CSAFE command/response channel."
+    characteristics:
+      - uuid: "ce060021-43e5-11e4-916c-0800200c9a66"
+        name: "CSAFE receive (0x0021)"
+        properties: ["write"]
+        notes: "Write a CSAFE command frame (up to 20 bytes) TO the PM to set up workouts / query."
+      - uuid: "ce060022-43e5-11e4-916c-0800200c9a66"
+        name: "CSAFE transmit (0x0022)"
+        properties: ["read", "notify"]
+        notes: "The CSAFE response frame FROM the PM."
+  - uuid: "ce060030-43e5-11e4-916c-0800200c9a66"
+    name: "PM5 Rowing (0x0030)"
+    notes: "Live metrics notifications."
+    characteristics:
+      - uuid: "ce060031-43e5-11e4-916c-0800200c9a66"
+        name: "General status (0x0031)"
+        properties: ["notify"]
+        notes: >
+          19 bytes: elapsed time (3 B, 0.01 s), distance (3 B, 0.1 m), workout
+          type, interval type, workout state, rowing state, stroke state, total
+          work distance (3 B), workout duration (3 B), duration type, drag factor.
+          Field offsets below are transcribed from the vendor-published PM5 BLE
+          interface definition (rev 1.30), which lists each byte of this
+          notification in order; all multi-byte values are little-endian
+          (lo, mid, hi). Reported from the published document, not exercised
+          against a PM5 by this project. The enumerations (workout type,
+          workout/rowing/stroke state, duration type) are defined in the same
+          document and are not reproduced here.
+        format:
+          - offset: 0
+            length: 3
+            name: "elapsed_time"
+            type: "uint24"
+            scale: 0.01
+            unit: "s"
+          - offset: 3
+            length: 3
+            name: "distance"
+            type: "uint24"
+            scale: 0.1
+            unit: "m"
+            device_class: "distance"
+          - offset: 6
+            length: 1
+            name: "workout_type"
+            type: "uint8"
+          - offset: 7
+            length: 1
+            name: "interval_type"
+            type: "uint8"
+          - offset: 8
+            length: 1
+            name: "workout_state"
+            type: "uint8"
+          - offset: 9
+            length: 1
+            name: "rowing_state"
+            type: "uint8"
+          - offset: 10
+            length: 1
+            name: "stroke_state"
+            type: "uint8"
+          - offset: 11
+            length: 3
+            name: "total_work_distance"
+            type: "uint24"
+            unit: "m"
+          - offset: 14
+            length: 3
+            name: "workout_duration"
+            type: "uint24"
+            notes: >
+              Meaning follows workout_duration_type: time in 0.01 s, calories,
+              or distance in metres. No single scale applies, so none is
+              declared.
+          - offset: 17
+            length: 1
+            name: "workout_duration_type"
+            type: "uint8"
+            role: "framing"
+          - offset: 18
+            length: 1
+            name: "drag_factor"
+            type: "uint8"
+      - uuid: "ce060032-43e5-11e4-916c-0800200c9a66"
+        name: "Additional status 1 (0x0032)"
+        properties: ["notify"]
+        notes: >
+          17 bytes: elapsed time, speed (0.001 m/s), stroke rate, heart rate
+          (bpm, 255 invalid), current pace, average pace, rest distance, rest
+          time, erg machine type. Offsets transcribed from the vendor-published
+          interface definition (rev 1.30); little-endian throughout; reported,
+          not exercised here.
+        format:
+          - offset: 0
+            length: 3
+            name: "elapsed_time"
+            type: "uint24"
+            scale: 0.01
+            unit: "s"
+          - offset: 3
+            length: 2
+            name: "speed"
+            type: "uint16"
+            scale: 0.001
+            unit: "m/s"
+            device_class: "speed"
+          - offset: 5
+            length: 1
+            name: "stroke_rate"
+            type: "uint8"
+            unit: "spm"
+          - offset: 6
+            length: 1
+            name: "heart_rate"
+            type: "uint8"
+            unit: "bpm"
+            device_class: "heart_rate"
+            no_reading: {values: {255: "no heart-rate source"}}
+            notes: "255 means no heart-rate source is paired."
+          - offset: 7
+            length: 2
+            name: "current_pace"
+            type: "uint16"
+            scale: 0.01
+            unit: "s"
+            notes: "Seconds per 500 m."
+          - offset: 9
+            length: 2
+            name: "average_pace"
+            type: "uint16"
+            scale: 0.01
+            unit: "s"
+            notes: "Seconds per 500 m."
+          - offset: 11
+            length: 2
+            name: "rest_distance"
+            type: "uint16"
+            unit: "m"
+          - offset: 13
+            length: 3
+            name: "rest_time"
+            type: "uint24"
+            scale: 0.01
+            unit: "s"
+          - offset: 16
+            length: 1
+            name: "erg_machine_type"
+            type: "uint8"
+            role: "identity"
+      - uuid: "ce060033-43e5-11e4-916c-0800200c9a66"
+        name: "Additional status 2 (0x0033)"
+        properties: ["notify"]
+        notes: >
+          20 bytes: elapsed time, interval count, average power (W), total
+          calories, split/interval average pace/power/calories, last split
+          time/distance. Offsets transcribed from the vendor-published
+          interface definition (rev 1.30); little-endian throughout; reported,
+          not exercised here.
+        format:
+          - offset: 0
+            length: 3
+            name: "elapsed_time"
+            type: "uint24"
+            scale: 0.01
+            unit: "s"
+          - offset: 3
+            length: 1
+            name: "interval_count"
+            type: "uint8"
+          - offset: 4
+            length: 2
+            name: "average_power"
+            type: "uint16"
+            unit: "W"
+            device_class: "power"
+          - offset: 6
+            length: 2
+            name: "total_calories"
+            type: "uint16"
+            unit: "kcal"
+          - offset: 8
+            length: 2
+            name: "split_average_pace"
+            type: "uint16"
+            scale: 0.01
+            unit: "s"
+            notes: "Seconds per 500 m for the current split or interval."
+          - offset: 10
+            length: 2
+            name: "split_average_power"
+            type: "uint16"
+            unit: "W"
+            device_class: "power"
+          - offset: 12
+            length: 2
+            name: "split_average_calories"
+            type: "uint16"
+            unit: "kcal"
+          - offset: 14
+            length: 3
+            name: "last_split_time"
+            type: "uint24"
+            scale: 0.1
+            unit: "s"
+          - offset: 17
+            length: 3
+            name: "last_split_distance"
+            type: "uint24"
+            unit: "m"
+
+entities:
+  - platform: "sensor"
+    name: "Power"
+    device_class: "power"
+    unit: "W"
+    state_characteristic: "ce060033-43e5-11e4-916c-0800200c9a66"
+    state_mapping:
+      value: "average_power"
+    notes: "Average power from additional-status-2 (0x0033)."
+  - platform: "sensor"
+    name: "Stroke Rate"
+    unit: "spm"
+    state_characteristic: "ce060032-43e5-11e4-916c-0800200c9a66"
+    state_mapping:
+      value: "stroke_rate"
+    notes: "Stroke rate from additional-status-1 (0x0032)."
+  - platform: "sensor"
+    name: "Distance"
+    device_class: "distance"
+    unit: "m"
+    state_characteristic: "ce060031-43e5-11e4-916c-0800200c9a66"
+    state_mapping:
+      value: "distance"
+    notes: "Distance from general status (0x0031), 0.1 m units."
+
+helpful_urls:
+  - title: "Concept2 — PM5 software / Bluetooth interface"
+    url: "https://www.concept2.com/service/monitors/pm5"
+    description: "The vendor-published PM5 BLE interface definition and the CSAFE command spec."
+  - title: "Concept2: PM5 troubleshooting"
+    url: "https://www.concept2.com/support/monitors/pm5/troubleshooting"
+    kind: "vendor_support"
+    description: >
+      Vendor support hub for the PM5, including the factory-reset button sequence.

@@ -6,7 +6,25 @@ device:
   name: "Enphase Envoy"
   manufacturer: "Enphase Energy"
   manufacturer_status: "active"
+  testing:
+    status: verified
+    detail: minimally-verified
+    notes: >
+      Driven live 2026-08-14 against the real gateway (serial 000000000000,
+      firmware D8.3.5427, reached at the address its _enphase-envoy._tcp
+      answer resolved to): GET /info and /info.xml returned the documented
+      unauthenticated envoy_info XML (sn/pn/software fields, web-tokens
+      true), and /production.json, /api/v1/production,
+      /api/v1/production/inverters, /ivp/livedata/status and /auth/check_jwt
+      all answered 401 with a login.html redirect — the firmware-7+ token
+      gate behaving exactly as documented. IMPORTANT transport observation:
+      on this firmware port 80 is CLOSED (connection refused) even though
+      the mDNS TXT/SRV still advertises port 80 — the API is served on
+      HTTPS 443 with a self-signed certificate only. Not exercised:
+      everything behind the JWT (no Enlighten cloud credentials were used),
+      the AP-mode/BLE commissioning flows, and digest-auth-era behaviour.
   protocol: "wifi"
+  category: "energy"
   transport: "http"
   notes: >
     Enphase Envoy gateways expose a local REST API on port 80 for solar
@@ -16,10 +34,27 @@ device:
     serialnum TXT record is the stable identity.
   identification:
     mdns_service_type: "_enphase-envoy._tcp.local."
-    default_port: 80
-    identity_keys:
-      primary: "serialnum"
-      display: "name"
+    default_port: 443
+    # The mDNS answer still advertises 80, but firmware 8.x serves the API
+    # exclusively over HTTPS on 443 and refuses 80 outright (live-observed
+    # on D8.3.5427). This is that prose in a form a consumer reads.
+    advertised_port_unreliable: true
+    default_scheme: "https"
+    tls:
+      self_signed: true
+      verification: "trust_on_first_use"
+      notes: >
+        The gateway serves a self-signed certificate no public chain
+        validates — pin it on first contact (the machine-readable form of
+        the identification notes' "skip certificate verification (or pin
+        the gateway cert)": pinning is the honest option).
+    notes: >
+      The mDNS answer still advertises port 80, but firmware 8.x serves the
+      API exclusively over HTTPS on 443 with a self-signed certificate —
+      port 80 refuses connections outright (live-observed on D8.3.5427,
+      2026-08-14). Consumers must ignore the advertised port, connect to
+      https://<ip>/ and skip certificate verification (or pin the gateway
+      cert).
 
   discovery:
     methods:
@@ -51,6 +86,8 @@ device:
       to be open or digest-authenticated.
     methods:
       - type: "wired"
+        name: "Ethernet or Enphase powerline"
+        role: "primary"
         verified: false
         description: "Ethernet or Enphase powerline (PLC) to the router; no wireless provisioning needed."
         steps:
@@ -59,15 +96,24 @@ device:
             expect: "Gateway answers _enphase-envoy._tcp.local. with TXT serialnum."
             timeout_seconds: 180
       - type: "softap_http"
+        name: "Installer AP and the gateway's own web UI"
+        role: "alternative"
         verified: false
         description: >
           For wireless installs the gateway hosts a temporary access point and
           serves its own configuration UI, where the installer selects the home
-          network. The AP name is derived from the gateway serial.
+          network. The AP name is derived from the gateway serial. A
+          static-analysis audit of the Android app (2026-08) confirms the
+          gateway address
+          172.30.1.1 and shows the app reaching it over HTTPS
+          (https://172.30.1.1/) with an Authorization: Bearer JWT when a token
+          is available, falling back to plain HTTP with digest auth (user
+          'envoy') when it is not — app-derived, not yet exercised on hardware
+          (medium confidence).
         softap:
           ssid_prefix: "Envoy_"
-          open_network: false
-          passphrase_source: "Derived from the gateway serial number; printed in the installation documentation."
+          open_network: true
+          passphrase_source: "None — the setup AP is an open network (official install manual, p. 26); authentication happens afterwards at the gateway's web UI, not at the WPA layer."
           gateway_ip: "172.30.1.1"
         steps:
           - action: "Press the AP Mode button on the gateway to start the setup AP."
@@ -75,12 +121,45 @@ device:
             timeout_seconds: 60
           - action: "Join the Envoy_* network and open the gateway's configuration page."
             actor: "user"
-            notes: "Address and passphrase derivation are vendor-documented; confirm against the unit before relying on them."
+            notes: "The AP has no Wi-Fi passphrase; the gateway IP is vendor-documented. Authentication happens at the web UI on 172.30.1.1, not when joining the network."
           - action: "Select the home network and apply."
             actor: "user"
+      - type: "ble_provisioning"
+        name: "BLE commissioning from the vendor app"
+        role: "alternative"
+        verified: false
+        description: >
+          The Android app can also commission the gateway over BLE GATT using
+          Enphase protobuf messages (commissioning.proto Connectivity): it
+          writes the entrez JWT as an EntrezToken message (chunked with a
+          CRC32 framing layer), reads EntrezTokenValidationStatus (TOKEN_RCVD,
+          then TOKEN_VALID), scans for networks with WiFiAPsScanList /
+          WiFiAPInfo, joins with SetWiFiConnection (SSID, passphrase, auth
+          mode), and watches WiFiConnectionStatus; a BirthCertificate message
+          carries the gateway certificate chain. This exchange rides a vendor
+          GATT service based on ed453f0f-8dd9-461c-ae07-723f55d83442. A
+          second vendor GATT service based on
+          6d1b33f8-0000-11eb-a8b3-0242ac130003 (alongside the standard Device
+          Information service 0x180A with serial number 0x2A25) carries
+          live-data values. The app bundles the Espressif provisioning stack
+          with Sec0/Sec2 session-security support, but the app code does not
+          establish that the Envoy commissioning path uses it, so the session
+          security scheme stays an open question. All app-derived; not yet
+          exercised against hardware (medium confidence).
+        ble:
+          protocol: "Enphase Connectivity protobuf (commissioning.proto)"
+          service_uuid: "ed453f0f-8dd9-461c-ae07-723f55d83442"
+        steps:
+          - action: "Connect to the gateway's BLE GATT service and write the entrez JWT as a chunked EntrezToken protobuf message."
+            actor: "client"
+            notes: "Token comes from Enphase's cloud entrez service, so this path is not cloud-free either."
+          - action: "Read EntrezTokenValidationStatus until TOKEN_VALID, then request the Wi-Fi scan list and send SetWiFiConnection."
+            actor: "client"
+            expect: "WiFiConnectionStatus reports the gateway joined the home network."
+            timeout_seconds: 120
     factory_reset:
       confidence: "low"
-      effect: "Not documented in this project. Re-provisioning is normally done in place from the gateway's own UI rather than by resetting it."
+      effect: "Not documented in this project. Re-provisioning is normally done in place from the gateway's own UI rather than by resetting it. A 2026-08 static-analysis audit of the Android app likewise found no factory-reset flow, so this stays unresolved."
       procedures:
         - name: "Not verified"
           steps:
@@ -104,16 +183,103 @@ device:
         Older firmware used HTTP digest auth with an installer password derived
         from the serial number; current firmware requires a cloud-issued token
         that expires, which makes even 'local' telemetry cloud-dependent for
-        renewal. Cache the token and record its expiry.
+        renewal. Cache the token and record its expiry. The pre-JWT scheme was
+        the subject of CVE-2020-25752, CVE-2020-25753 and CVE-2020-25754: the
+        serial is readable unauthenticated at /info (also /info.xml) and
+        default or derived credentials follow from it — the reason Enphase
+        moved to JWT in firmware 7. Gateway firmware is distributed OTA-only
+        from a CloudFront CDN gated by signed cookies; no freely downloadable
+        images exist.
+
+  pairing:
+    required: true
+    confidence: "medium"
+    # Medium, not high: the live probe saw the 401 gate on firmware 8.3 but
+    # never presented a token, so the accept path is pyenphase's and Home
+    # Assistant's account of it.
+    security_mode: "app_layer"
+    bonding: "none"
+    pin:
+      source: "vendor_app"
+      notes: >
+        Firmware 7 and later: a JWT that Enphase's cloud token service
+        (entrez) issues for one gateway serial. Two ways to get it — sign in
+        to the token portal by hand and copy the token, or let the client
+        log in to Enlighten with the owner's account and then request a
+        token for the serial (pyenphase's flow; it fails when the account has
+        multi-factor authentication, and a hand-copied token is then the
+        only route). The client presents it as a Bearer header to
+        /auth/check_jwt, which answers 200 with a session cookie that later
+        requests can carry. pyenphase documents owner tokens as lasting about
+        a year and installer tokens about twelve hours; read the token's own
+        exp claim rather than assume either. Home Assistant renews thirty
+        days before expiry. Firmware before 7: HTTP digest auth, user
+        "envoy" with the last six digits of the gateway serial, or user
+        "installer" with a password computed from the serial by a published
+        algorithm (pyenphase carries it) — both derived from a serial the
+        gateway serves unauthenticated at /info, so no per-unit secret
+        appears here.
+    exclusivity:
+      single_bond: false
+      recovery: >
+        Tokens are per client and do not evict one another: the owner can
+        hold one for Home Assistant and another for a script. What does
+        lock clients out is load — Home Assistant warns that polling faster
+        than its 60-second default can drop connections or restart the
+        gateway, so share one poller where possible.
+    unpair:
+      supported: "unknown"
+      requires_factory_reset: false
+      notes: >
+        No source read here documents a local way to revoke one token. A
+        token stops working at its exp; an owner who loses one can only wait
+        it out, as far as is known.
+    enter_pairing_mode:
+      required: false
+      notes: >
+        Nothing is pressed at the gateway. The AP Mode button belongs to the
+        installer's network setup (setup method "Installer AP and the
+        gateway's own web UI"), not to client authorisation; the gate is
+        access to the owner's Enphase account.
+    notes: >
+      On current firmware the gateway's local API is gated by a token only
+      the vendor cloud can mint: /info stays open, and everything useful
+      answers 401 with a login.html redirect until a valid JWT is shown
+      (observed here on D8.3.5427). The token itself is checked by the
+      gateway, so an issued token keeps local reads working with the
+      internet blocked until it expires — community-reported, not
+      replayed here — but renewal needs entrez and an Enlighten account.
+      If Enphase retires that service, a firmware-7+ gateway's local API
+      closes within a year of the last token. No owner-accessible
+      downgrade back to the serial-derived digest scheme (the one the CVEs
+      in setup.credentials describe) is known; firmware arrives OTA only.
+      Store the token and its expiry alongside the gateway's serial.
 
 evidence:
   live_lan_probe:
-    date: "2026-07-16"
-    address: "10.69.194.174"
-    serial: "202234119443"
+    date: "2026-08-14"
+    address: "192.168.1.50"
+    serial: "000000000000"
     protovers: "v8.3.5427"
-    mdns_service_type: "_enphase-envoy._tcp"
-    protocol: "REST API on port 80"
+    mdns_service_type: "_enphase-envoy._tcp.local."
+    protocol: >
+      REST API on HTTPS 443 (self-signed cert); port 80 refused connections
+      despite the mDNS answer advertising it. /info and /info.xml served
+      unauthenticated; production/livedata/auth endpoints answered 401 +
+      login.html redirect without a JWT. (Earlier probe 2026-07-16 at
+      192.168.1.51 recorded the same serial via mDNS — DHCP moved the
+      gateway between probes, so serialnum, not address, is the identity.)
+  app_static_analysis:
+    date: "2026-08-13"
+    source: "Static analysis of the Enphase Android app (clean-room audit; derived facts only)"
+    confirms:
+      - "Discovery: the app browses mDNS service type _enphase-envoy._tcp. and parses the serialnum and protovers TXT keys as gateway identity and firmware version."
+      - "AP mode: the app reaches the setup gateway at https://172.30.1.1/ with an Authorization: Bearer JWT, falling back to plain HTTP digest auth (user 'envoy') when no token is available."
+      - "Auth: token validity is probed with GET /auth/check_jwt; local requests carry the JWT as a Bearer header."
+      - "Local endpoints exercised by the app include /admin/lib/wireless_display.json (GET form, form POST to test and join), /ivp/bluetooth/wireless_scan (GET, plus a form POST carrying the same join fields) and GET /ivp/livedata/status."
+      - "A BLE GATT commissioning channel exists alongside AP mode (protobuf Connectivity messages; see setup.methods)."
+    confidence: "medium"
+    confidence_notes: "Derived from app code, not yet exercised against gateway hardware; live-probe values in this spec remain the hardware-confirmed baseline."
 
 http_endpoints:
   - method: "GET"
@@ -137,23 +303,120 @@ http_endpoints:
   - method: "GET"
     path: "/info"
     name: "Envoy Info"
-    description: "Envoy gateway information, including identifiers and firmware details where available."
+    description: "Unauthenticated gateway information (firmware, serial, part number). Returns XML with an envoy_info root element, not JSON; historically also reachable as /info.xml. pyenphase parses it with an XML parser."
     response_body:
-      content_type: "application/json"
+      content_type: "application/xml"
+  - method: "GET"
+    path: "/auth/check_jwt"
+    name: "JWT Check"
+    status: "unverified"
+    description: "Firmware-7+ token validation probe: the Android app GETs this path with the entrez JWT as an Authorization: Bearer header to learn whether the gateway accepts the token locally before making further requests. App-derived (static-analysis audit 2026-08). Hardware-probed 2026-08-14 (D8.3.5427): exists and answers 401 + login.html redirect WITHOUT a token; accept-path behaviour still unverified (no token was available)."
+  - method: "GET"
+    path: "/admin/lib/wireless_display.json"
+    name: "Wireless Config"
+    status: "unverified"
+    description: "Installer wireless-configuration page used during AP-mode setup at 172.30.1.1. A form POST to the same path applies and tests the join with fields essid, bssid, channel, security_mode, wificrypto, password, wps_pbc, fname and a submit field; optional enc_essid/enc_password carry encrypted variants. App-derived (static-analysis audit 2026-08), not yet probed on hardware."
+  - method: "GET"
+    path: "/ivp/bluetooth/wireless_scan"
+    name: "Wireless Scan"
+    status: "unverified"
+    description: "Wi-Fi network scan results used by the app's commissioning flow; the app also POSTs a form to this path with the same join fields as /admin/lib/wireless_display.json (essid, password, security_mode, and friends). App-derived (static-analysis audit 2026-08), not yet probed on hardware."
+  - method: "GET"
+    path: "/ivp/livedata/status"
+    name: "Live Data Status"
+    status: "unverified"
+    description: "Live-data status polled by the Android app through its dynamic-URL helper. App-derived (static-analysis audit 2026-08), not yet probed on hardware."
+
+# The invocations entities bind. Each is a plain http GET whose whole
+# instruction is its path — the same shape the Roku spec's keypress commands
+# use. Auth caveat from device.notes applies to all of them: firmware 7+
+# gates selected endpoints behind the entrez JWT, and which endpoints stay
+# open varies by firmware; /info is the documented unauthenticated one.
+commands:
+  get_production_v1:
+    description: >
+      Production summary as a FLAT JSON object: wattsNow, wattHoursToday,
+      wattHoursSevenDays, wattHoursLifetime. This is the state poll the
+      sensor entities bind, because its values sit at the top level where a
+      dotted-path state_mapping can name them.
+    transport: "http"
+    method: "GET"
+    path: "/api/v1/production"
+    verification: "reported"
+  get_production_json:
+    description: >
+      The richer production read: a JSON document whose production ARRAY
+      carries per-type entries (inverters, eim) with wNow/whLifetime on
+      each. Not entity-bound — a flat dotted path cannot name "the eim
+      entry's wNow" — but it is the endpoint metered units report lifetime
+      energy on, so consumers that can select array entries should prefer
+      it.
+    transport: "http"
+    method: "GET"
+    path: "/production.json"
+    verification: "reported"
+  get_inverters:
+    description: >
+      Per-inverter production telemetry (JSON array of serial/watts
+      records). May require token authentication on newer firmware.
+    transport: "http"
+    method: "GET"
+    path: "/api/v1/production/inverters"
+    verification: "reported"
+  get_info:
+    description: >
+      Unauthenticated gateway information (firmware, serial, part number).
+      Returns XML with an envoy_info root element, not JSON; historically
+      also reachable as /info.xml.
+    transport: "http"
+    method: "GET"
+    path: "/info"
+    verification: "reported"
 
 entities:
   - platform: "sensor"
     name: "Solar Production"
     device_class: "power"
     unit: "W"
-    state_topic: "/production.json"
+    state_command: "get_production_v1"
     state_mapping:
-      value: "production.wattsNow"
+      value: "wattsNow"
+    notes: >
+      wattsNow exists only in the flat /api/v1/production response. The
+      /production.json form returns a production ARRAY of per-type entries
+      (inverters, eim) with the power field named wNow on each entry —
+      richer, but not addressable by a flat dotted path.
   - platform: "sensor"
     name: "Lifetime Energy"
     device_class: "energy"
     unit: "Wh"
-    state_topic: "/production.json"
+    state_command: "get_production_v1"
     state_mapping:
-      value: "production.whLifetime"
+      value: "wattHoursLifetime"
+    notes: >
+      wattHoursLifetime is the flat form. On /production.json the same
+      figure lives on the array entries as whLifetime (present on the eim
+      entry of metered units), not at a top-level production object.
+  - platform: "sensor"
+    name: "Today's Energy"
+    device_class: "energy"
+    unit: "Wh"
+    state_command: "get_production_v1"
+    state_mapping:
+      value: "wattHoursToday"
 
+
+helpful_urls:
+  - title: "Home Assistant Enphase Envoy integration"
+    url: "https://www.home-assistant.io/integrations/enphase_envoy/"
+    description: "HA core integration over the local Envoy API (owner-token auth); the production consumer of the endpoints documented here."
+  - title: "Enphase IQ Envoy installation and operation manual (PDF, vendor-hosted)"
+    url: "https://media-store.enphase.com/productattach/i/q/iq_envoy_-_installation_operation_manual.pdf"
+    kind: "manual"
+    description: >
+      Vendor manual for the IQ Envoy / IQ Gateway.
+  - title: "Enphase Envoy installation and operation manual (PDF, vendor-hosted)"
+    url: "https://enphase.com/sites/default/files/2021-06/Envoy_Installation_and_Operation_NA.pdf"
+    kind: "manual"
+    description: >
+      The earlier Envoy communications gateway, which this spec's family also covers.

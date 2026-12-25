@@ -1,0 +1,347 @@
+# PurpleAir Air Quality Sensor (local JSON API) — Device Spec
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources: live hardware 2026-08-14 (PA firmware 7.02, hardware 2.0,
+# BME280 + PMSX003 laser counter) + the device's own served config page
+# (authoritative field labels, from firmware). Cross-referenced with the
+# Home Assistant local PurpleAir community integrations.
+
+device:
+  name: "PurpleAir Air Quality Sensor (PA-I / PA-II family)"
+  manufacturer: "PurpleAir, Inc."
+  manufacturer_status: "active"
+  testing:
+    status: verified
+    detail: minimally-verified
+    notes: >
+      Verified live 2026-08-14 against a real sensor (firmware 7.02, hardware
+      2.0, hardwarediscovered "2.0+BME280+PMSX003-A", SensorId/MAC
+      10:52:1c:aa:bb:cc, Espressif SoC). The local JSON API answered on plain
+      HTTP port 80 with NO authentication and NO cloud dependency: GET /json
+      and GET /json?live=false returned the 120-second averaged reading
+      (non-integer PM, e.g. pm2_5_atm 0.58, p_0_3_um 188.74), while GET
+      /json?live=true returned the instantaneous reading (integer PM) — the
+      documented live-vs-average distinction, observed directly. The full
+      field set decoded as documented below (PM in ug/m3, particle-count bins
+      per deciliter, BME280 temp/humidity/dewpoint/pressure, wifi/status
+      health flags). This is a SINGLE-LASER unit: only channel-A fields are
+      present (no *_b keys), the served page labels the tile "Ch A PM2.5 AQI",
+      and hardwarediscovered lists one PMSX003 ("-A") — so dual-laser *_b
+      fields are documented from the two-laser PA-II variant, not seen here.
+      Not exercised: /config (Wi-Fi settings — a write surface) and setup-AP
+      provisioning.
+  protocol: "wifi"
+  category: "sensor"
+  category_hierarchy: ["measurement", "environmental"]
+  pictogram: "air-quality"
+  transport: "http"
+  notes: >
+    PurpleAir outdoor/indoor particulate sensors run an ESP (Espressif) SoC
+    that serves a small unauthenticated HTTP JSON API on port 80 — the same
+    server that renders the device's status web page. Every measurement is
+    available locally with no PurpleAir account, no ThingSpeak key and no
+    internet: the device pushes to the cloud (the status_* flags below track
+    those uploads), but the local /json read path is wholly independent of
+    them. This makes PurpleAir one of the cleanest local-first sensors.
+
+    ENDPOINTS (all GET, port 80, no auth):
+      /json           -> 120-second average, the same data the web UI shows
+      /json?live=false -> identical to /json (explicit average)
+      /json?live=true  -> instantaneous reading (single 10-second sample)
+    The web UI (/) refreshes /json every 10 seconds; the underlying average
+    spans 120 seconds. There is also /config (Wi-Fi settings, a WRITE page)
+    and /register-map (cloud registration helper) — neither is needed for
+    local reads.
+
+    PM FIELDS — two calibration variants of each mass concentration (both
+    ug/m3; pm1_0, pm2_5, pm10_0):
+      *_cf_1  = "CF=1" (standard-particle) density. The PurpleAir map shows
+                this for INDOOR-registered sensors — AND it is the input the
+                US-EPA/Barkjohn national correction is defined on:
+                corrected_pm2.5 = 0.524*pm2_5_cf_1 - 0.0862*current_humidity
+                + 5.75 (raw humidity, not corrected). Use cf_1 for a
+                corrected outdoor AQI.
+      *_atm   = "atmospheric" density; the map shows this for
+                OUTDOOR-registered sensors and it is what the device's own web
+                UI displays. Use for a raw outdoor number.
+    The two are IDENTICAL below ~28 ug/m3 PM2.5 and diverge above it (atm
+    rises more slowly; ~2/3 of cf_1 above ~78 ug/m3), so at clean-air levels
+    the choice is moot.
+    pm2.5_aqi + p25aqic: the device computes a US-EPA PM2.5 AQI on channel A
+    (plain EPA breakpoint interpolation of the CURRENT reading) and an rgb()
+    colour for it — it is NOT NowCast-averaged and NOT Barkjohn-corrected
+    (those live map/cloud-side only). A consumer wanting a corrected or
+    time-averaged AQI must recompute it from the PM fields. NOTE the literal
+    dot in the key name "pm2.5_aqi".
+
+    PARTICLE COUNTS: p_0_3_um ... p_10_0_um are cumulative particle counts
+    per deciliter of air for each size threshold (>=0.3um ... >=10um).
+
+    BME280 ENVIRONMENT: current_temp_f reads high because the sensor sits
+    inside a warm enclosure next to electronics — the community standard is
+    to SUBTRACT ~8 F (and add ~4 %RH to current_humidity) to approximate
+    ambient; current_dewpoint_f follows the raw temp/humidity. pressure is
+    in hPa/mbar. Adc is the board reference voltage (diagnostic).
+
+    DUAL-LASER (PA-II) units carry a second set of fields with a _b suffix
+    (pm2_5_atm_b, p_0_3_um_b, etc.); the A/B pair is used for a data-quality
+    cross-check (large A-vs-B divergence flags a failing laser). A
+    single-laser unit (like the one verified here) exposes only the A set.
+    Read the channel count from hardwarediscovered: one "PMSX003" token =
+    single laser, two ("...PMSX003-A+PMSX003-B") = dual.
+
+    Cloud dependency: none for local reads. The status_* flags report whether
+    the device is currently reaching pool.ntp.org (NTP), googleapis (LOC),
+    update.purpleair.com (UPD), purpleair.com (PAA) and ThingSpeak (TSA/TSB),
+    but a device with all of those failing still serves /json locally.
+  identification:
+    default_port: 80
+
+  discovery:
+    methods:
+      - type: "mdns"
+        mdns:
+          # PurpleAir units are ESP devices on the LAN; they were NOT observed
+          # advertising a dedicated service type in this project's browse.
+          # Discovery in practice is: find an Espressif host answering GET
+          # /json with a "SensorId" key. The block is recorded for the schema;
+          # treat the HTTP probe as the real discriminator.
+          service_type: "_http._tcp.local."
+          port: 80
+          identity_mapping:
+            stable_keys:
+              - source: "http:/json#SensorId"
+                key: "SensorId"
+            display:
+              source: "http:/json#Geo"
+    identity:
+      stable_keys: ["SensorId"]
+      display: "Geo"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: high
+    notes: >
+      No setup is needed to READ an already-networked sensor: GET
+      http://<ip>/json. Confidence high: verified live here, and the local
+      JSON path is what the community Home Assistant local integrations use.
+      Initial Wi-Fi provisioning uses the device's own SoftAP named
+      "PurpleAir-XXXX" and its /config page; that is a one-time flow, not
+      required for local reads afterward.
+    methods:
+      - type: "ble_direct"
+        description: "Not applicable — this is a Wi-Fi/HTTP device. Local read is a plain GET; see steps."
+        verified: true
+        steps:
+          - action: "Find an Espressif host on the LAN; GET http://<ip>/json and check for a SensorId key."
+            actor: client
+            expect: "A JSON object with SensorId (MAC), pm*_atm/cf_1, p_*_um and BME280 fields — unauthenticated."
+          - action: "Poll /json (120 s average) or /json?live=true (instantaneous) at the desired rate; the sensor updates every ~10 s."
+            actor: client
+    factory_reset:
+      applicable: true
+      confidence: medium
+      effect: >
+        Reassigns the sensor to a different WiFi network. This is a
+        configuration change made over the sensor's own access point, not a
+        wipe: PurpleAir documents no hardware factory-reset control, and the
+        sensor's registration and history live in their cloud rather than on
+        the device.
+      description: >
+        The route back in is the sensor's own AP, which it raises when it
+        cannot reach a configured network — that is what makes a router
+        replacement recoverable without touching the hardware. Power-cycling
+        the sensor is what brings that AP back if it is not already up.
+      procedures:
+        - name: "Reconfigure over the sensor's own access point"
+          verified: false
+          basis: >
+            PurpleAir's community documentation on resetting the WiFi network
+            connection and reassigning a sensor's network.
+          power_state: "on"
+          steps:
+            - action: "Power-cycle the sensor if its own network is not already visible."
+              actor: "user"
+              glyph: "generic/power-cycle.svg"
+            - action: "Join the AirMonitor_xxxx network the sensor hosts."
+              actor: "user"
+            - action: "Open the sensor's configuration page, choose the network and enter the passphrase, then save."
+              actor: "client"
+              expect: "The sensor joins the new network and resumes reporting."
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "Re-provision via the PurpleAir-XXXX SoftAP and /config; the local /json API returns as soon as the device rejoins."
+    credentials:
+      wifi_passphrase_protection: "device_encrypted"
+      stored_on_device:
+        - "Home Wi-Fi credentials"
+        - "Optional ThingSpeak channel keys (for cloud upload only)"
+      issued_to_client: []
+      notes: >
+        The local JSON API is unauthenticated: anyone on the LAN can read
+        measurements. No credential is needed or issued for local reads; the
+        stored ThingSpeak keys matter only to the cloud-upload path.
+
+  pairing:
+    required: false
+    confidence: "high"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+    notes: >
+      Nothing pairs, and this project saw it: on 2026-08-14 GET /json and
+      /json?live=true on a firmware-7.02 sensor answered on plain HTTP port
+      80 with no credential, no account and no prior exchange (see
+      device.testing). No key is issued to a client and none is stored for
+      one; the ThingSpeak keys and PurpleAir registration belong to the
+      sensor's own cloud uploads and play no part in local reads, so the
+      vendor cloud's loss changes nothing here. The flip side is that any
+      host on the LAN can read the sensor. The /config page (Wi-Fi
+      settings) was not exercised, so whether it asks for anything is not
+      established here.
+
+http_endpoints:
+  - method: "GET"
+    path: "/json"
+    name: "Sensor Reading (120s average)"
+    description: "The 120-second averaged reading, JSON. Same as /json?live=false and what the web UI shows. Unauthenticated. Live-verified."
+    response_body:
+      content_type: "application/json"
+  - method: "GET"
+    path: "/json?live=true"
+    name: "Sensor Reading (instantaneous)"
+    description: "The instantaneous (single-sample) reading. PM values come back as integers here vs fractional in the average. Live-verified."
+    response_body:
+      content_type: "application/json"
+
+payload_formats:
+  purpleair_json:
+    description: >
+      Fields of the /json response (channel A). Dual-laser PA-II units repeat
+      the PM and particle-count fields with a _b suffix for channel B.
+    fields:
+      - name: "SensorId"
+        description: >
+          Device MAC address, e.g. 10:52:1c:aa:bb:cc — the stable identity.
+          GOTCHA: leading zeros are dropped within each octet, so it is not
+          byte-safe; zero-pad each hex group before comparing against ARP/OUI
+          data.
+      - name: "Geo"
+        description: "Device hostname / SoftAP name, PurpleAir-XXXX."
+      - name: "hardwarediscovered"
+        description: >
+          Sensor complement, e.g. '2.0+BME280+PMSX003-A'. Parse as a
+          '+'-separated SET (token order varies between firmwares): two
+          PMSX003 tokens (-A and -B) = dual laser, one = single. OPENLOG +
+          DS3231/RV3028 tokens mark an SD-logging model; BME280 vs BME68X
+          marks the environment sensor. This project's verified unit
+          ('2.0+BME280+PMSX003-A', no OpenLog/RTC) is a single-laser indoor
+          Classic (PA-I-Indoor)."
+      - name: "version"
+        description: "Firmware version string, e.g. '7.02'."
+      - name: "pm2.5_aqi"
+        description: "US-EPA PM2.5 AQI computed on channel A."
+      - name: "p25aqic"
+        description: "rgb() colour string matching the PM2.5 AQI category."
+      - name: "pm1_0_atm"
+        description: "PM1.0 mass concentration, atmospheric (outdoor) calibration, ug/m3. Also pm2_5_atm, pm10_0_atm."
+      - name: "pm1_0_cf_1"
+        description: "PM1.0 mass concentration, CF=1 (indoor) calibration, ug/m3. Also pm2_5_cf_1, pm10_0_cf_1."
+      - name: "p_0_3_um"
+        description: "Cumulative particle count >=0.3um per deciliter. Series continues p_0_5_um, p_1_0_um, p_2_5_um, p_5_0_um, p_10_0_um."
+      - name: "current_temp_f"
+        description: "BME280 temperature, F. Reads ~8 F high (enclosure heat) — subtract ~8 for ambient."
+      - name: "current_humidity"
+        description: "BME280 relative humidity, %. Reads ~4 %RH low — add ~4 for ambient."
+      - name: "current_dewpoint_f"
+        description: "Dew point, F, derived from the raw temp/humidity."
+      - name: "pressure"
+        description: "Barometric pressure, hPa/mbar."
+      - name: "rssi"
+        description: "Wi-Fi RSSI, dBm."
+      - name: "uptime"
+        description: "Seconds since boot."
+      - name: "status_0"
+        description: "Health flags (status_0..status_10): 0 not-started/idle, 1 in-progress, 2 OK, 3 error. status_0 NTP, 1 LOC(googleapis), 2 UPD(update.purpleair.com), 3 PAA(purpleair.com), 4/5/8/9 ThingSpeak. All can be failing while /json still serves locally."
+    parse_rules:
+      - "Raw display value: *_atm for an outdoor sensor (matches the device UI), *_cf_1 for an indoor sensor. Corrected outdoor AQI: use *_cf_1 with the Barkjohn/EPA formula and raw current_humidity. Below ~28 ug/m3 the two are equal."
+      - "A single-laser unit has no *_b fields; on a dual-laser PA-II, average A and B and flag large divergence as a failing laser."
+      - "/json?live=true is a single sample; /json (or ?live=false) is a `period`-second average (normally 120; shorter right after boot, so treat the first sample as partial)."
+      - "Fields are hardware-optional: no BME -> no temp/humidity/pressure; single laser -> no *_b; no Data Processor -> no response/response_date."
+
+entities:
+  - platform: "sensor"
+    name: "PM2.5"
+    device_class: "pm25"
+    unit: "µg/m³"
+    state_topic: "/json"
+    state_mapping:
+      value: "pm2_5_atm"
+    notes: "Atmospheric (outdoor) calibration. Use pm2_5_cf_1 for an indoor sensor."
+  - platform: "sensor"
+    name: "PM10"
+    device_class: "pm10"
+    unit: "µg/m³"
+    state_topic: "/json"
+    state_mapping:
+      value: "pm10_0_atm"
+  - platform: "sensor"
+    name: "PM1.0"
+    device_class: "pm1"
+    unit: "µg/m³"
+    state_topic: "/json"
+    state_mapping:
+      value: "pm1_0_atm"
+  - platform: "sensor"
+    name: "AQI (PM2.5)"
+    state_topic: "/json"
+    state_mapping:
+      value: "pm2.5_aqi"
+  - platform: "sensor"
+    name: "Temperature"
+    device_class: "temperature"
+    unit: "F"
+    state_topic: "/json"
+    state_mapping:
+      value: "current_temp_f"
+    notes: "Raw BME280; subtract ~8 °F for ambient."
+  - platform: "sensor"
+    name: "Humidity"
+    device_class: "humidity"
+    unit: "%"
+    state_topic: "/json"
+    state_mapping:
+      value: "current_humidity"
+    notes: "Raw BME280; add ~4 %RH for ambient."
+  - platform: "sensor"
+    name: "Pressure"
+    device_class: "atmospheric_pressure"
+    unit: "hPa"
+    state_topic: "/json"
+    state_mapping:
+      value: "pressure"
+
+helpful_urls:
+  - url: "https://community.purpleair.com/t/local-json-documentation/6917"
+    title: "PurpleAir community — local JSON documentation"
+    description: "Vendor community thread documenting the local /json fields."
+  - url: "https://api.purpleair.com/"
+    title: "PurpleAir API (cloud) reference"
+    description: "Cloud API; field names overlap the local JSON and help disambiguate cf_1 vs atm."
+  - url: "https://www.home-assistant.io/integrations/purpleair/"
+    title: "Home Assistant PurpleAir integration"
+    description: "HA core integration; can poll a sensor's local JSON API directly instead of the cloud."
+  - title: "PurpleAir installation guide (PDF)"
+    url: "https://earthwatch.org/sites/default/files/2020-06/PurpleAir%20Installation%20Guide.pdf"
+    kind: "manual"
+    description: >
+      Installation guide covering the sensor's own AP and the network configuration page.
+  - title: "PurpleAir community: reset the WiFi network connection (Internet Archive)"
+    url: "https://web.archive.org/web/20250114213820/https://community.purpleair.com/t/reset-the-wifi-network-connection/129"
+    kind: "vendor_support"
+    description: >
+      Source for the AP-based reconfiguration in this spec.

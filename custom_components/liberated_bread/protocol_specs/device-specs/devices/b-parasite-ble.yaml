@@ -1,0 +1,221 @@
+# b-parasite (BLE soil sensor) — Device Specification
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Sources (all public; open-by-design project):
+#   - rbaron/b-parasite (repo + BLE sample README); ESPHome b_parasite component.
+
+device:
+  name: "b-parasite Soil Moisture Sensor"
+  manufacturer: "rbaron (open-source project)"
+  manufacturer_status: "active"
+  testing:
+    status: untested
+    notes: >
+      Not driven against hardware by this project. The BTHome-v2 default encoding
+      and the measurement set are from the b-parasite BLE sample README and the
+      ESPHome b_parasite component.
+  protocol: "ble"
+  category: "sensor"
+  category_hierarchy: ["measurement", "environmental"]
+  notes: >
+    b-parasite is an open-source (nRF52840/nRF52833) BLE soil-moisture sensor
+    that also reports air temperature/humidity, light and battery. Passive BLE
+    listen, no pairing, no cloud. Its DEFAULT firmware broadcasts in BTHome v2 —
+    so decode it per the bthome-v2.yaml reference (service data UUID 0xFCD2). A
+    legacy custom advertisement is also supported (decoded by the ESPHome
+    b_parasite component). Devices are identified by MAC address.
+
+    Sensors: SHTC3 (air temp/humidity), a capacitive soil probe (moisture %),
+    and an ALS-PT19 phototransistor (light) on light-equipped boards; CR2032
+    powered. Licenses: firmware MIT, hardware CC BY-SA 4.0. An experimental
+    Zigbee firmware also exists.
+
+  openness:
+    status: "open_by_design"
+    reverse_engineered: false
+    source_code: "https://github.com/rbaron/b-parasite"
+    license: "MIT"
+    upstream_docs:
+      - url: "https://github.com/rbaron/b-parasite"
+        kind: "vendor_support"
+        title: "rbaron/b-parasite"
+        covers: "The hardware, the BTHome-v2 default encoding, and the legacy custom advertisement."
+    notes: >
+      Fully open project. The shipping default is BTHome v2 — cite bthome-v2.yaml
+      for the wire format. The legacy custom format's exact byte offsets are not
+      restated here.
+
+  identification:
+    manufacturer_data:
+      description: >
+        Default firmware broadcasts BTHome v2 in BLE SERVICE DATA under UUID
+        0xFCD2 (see bthome-v2.yaml). Legacy firmware uses a custom advertisement.
+        Devices are keyed by MAC address.
+
+  discovery:
+    methods:
+      - type: "ble_scan"
+        ble:
+          service_uuids:
+            - "0000fcd2-0000-1000-8000-00805f9b34fb"
+        notes: >
+          Default firmware: match BTHome-v2 service data UUID 0xFCD2 (bthome-v2)
+          and key on MAC. Legacy firmware: the ESPHome b_parasite component keys
+          on MAC and decodes the custom advertisement.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: "high"
+    notes: >
+      Nothing to provision: insert the battery and it broadcasts. Add to Home
+      Assistant via BTHome auto-discovery, or to ESPHome by MAC.
+    methods:
+      - type: "ble_direct"
+        verified: false
+        description: >
+          Passive: scan for BTHome v2 (UUID 0xFCD2) and decode the object records
+          (soil moisture, temperature, humidity, battery, illuminance). No
+          connection required.
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Insert the battery; scan for BTHome-v2 service data (UUID 0xFCD2) and decode by MAC."
+            actor: "client"
+            expect: "Soil moisture, air temp/humidity, battery, and light (if fitted) update per advertisement."
+    factory_reset:
+      applicable: false
+      confidence: medium
+      effect: >
+        Nothing to reset. b-parasite is an open-hardware nRF52 soil sensor that
+        broadcasts and does nothing else: no credentials, no bond, no network
+        membership, no writable configuration on the device. Power-cycling it
+        restarts it; there is no state that survives to be cleared.
+      description: >
+        `false` rather than `unknown` because this is a property of the design
+        and the design is public — the firmware, schematics and everything else
+        are in the project's own repository, which is the source this spec is
+        built from rather than a teardown.
+
+        Changing what the sensor does means reflashing it. That is a firmware
+        operation over SWD or the project's own update path, not a reset, and
+        it is the answer to "how do I change its configuration" rather than to
+        "how do I clear it".
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: "No network membership; reading is passive."
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: "No pairing/auth (BTHome may be AES-CCM encrypted if built with a key). No Wi-Fi."
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
+# Broadcast-only sensor; telemetry is in the BTHome-v2 advertisement (see
+# bthome-v2.yaml). Generic Access records a connectable surface.
+services:
+  - uuid: "00001800-0000-1000-8000-00805f9b34fb"
+    name: "Generic Access (standard)"
+    notes: >
+      Placeholder connectable surface. Telemetry is the BTHome-v2 advertisement
+      (UUID 0xFCD2) — decode per bthome-v2.yaml.
+    characteristics:
+      - uuid: "00002a00-0000-1000-8000-00805f9b34fb"
+        name: "Device Name"
+        properties: ["read"]
+        notes: "Standard device-name characteristic."
+
+payload_formats:
+  default_bthome_v2:
+    description: >
+      Default-firmware BTHome v2 service-data payload after UUID 0xFCD2.
+      Object IDs and widths, not their positions, define each value. The
+      legacy b-parasite-v2 custom encoding is separate and unchanged.
+    fields:
+      - name: "battery"
+        object_id: "0x01"
+        length: 1
+        unit: "%"
+        description: "u8 battery percent."
+      - name: "temperature"
+        object_id: "0x02"
+        length: 2
+        unit: "C"
+        scale: 0.01
+        description: "s16 LE."
+      - name: "illuminance"
+        object_id: "0x05"
+        length: 3
+        unit: "lux"
+        scale: 0.01
+        description: "u24 LE."
+      - name: "voltage"
+        object_id: "0x0C"
+        length: 2
+        unit: "V"
+        scale: 0.001
+        description: "u16 LE."
+      - name: "humidity"
+        object_id: "0x2E"
+        length: 1
+        unit: "%"
+        description: "u8, 1 % per step; not the u16 0x03 alternative."
+      - name: "soil_moisture"
+        object_id: "0x2F"
+        length: 1
+        unit: "%"
+        description: "u8, 1 % per step; not the u16 0x14 alternative."
+    example: "40 01 5c 02 4d 09 05 13 8a 14 0c b8 0b 2e 23 2f 2a"
+    parse_rules:
+      - "Byte 0 is the BTHome device-information byte; walk subsequent records as object ID plus that object's declared little-endian width."
+      - "The synthetic example decodes as battery 92 %, temperature 23.81 C, illuminance 13460.67 lx, voltage 3.000 V, humidity 35 % and moisture 42 %."
+
+entities:
+  - platform: "sensor"
+    name: "Soil Moisture"
+    unit: "%"
+    notes: "Default firmware: BTHome one-byte moisture object 0x2F, 1 % per step. The legacy 0x14 object is not emitted by this firmware."
+  - platform: "sensor"
+    name: "Temperature"
+    device_class: "temperature"
+    unit: "C"
+    notes: "BTHome temperature object 0x02, s16 LE, 0.01 C per step."
+  - platform: "sensor"
+    name: "Humidity"
+    device_class: "humidity"
+    unit: "%"
+    notes: "Default firmware: BTHome one-byte humidity object 0x2E, 1 % per step. The 0x03 object is a different BTHome encoding."
+  - platform: "sensor"
+    name: "Battery"
+    device_class: "battery"
+    unit: "%"
+    notes: "BTHome battery object 0x01, u8 percent."
+  - platform: "sensor"
+    name: "Battery Voltage"
+    device_class: "voltage"
+    unit: "V"
+    notes: "BTHome voltage object 0x0C, u16 LE, 0.001 V per step."
+  - platform: "sensor"
+    name: "Illuminance"
+    device_class: "illuminance"
+    unit: "lx"
+    notes: "BTHome illuminance object 0x05, u24 LE, 0.01 lux per step; present on light-equipped boards."
+
+helpful_urls:
+  - title: "rbaron/b-parasite"
+    url: "https://github.com/rbaron/b-parasite"
+    description: "Open hardware + firmware; BTHome-v2 default encoding and the legacy custom advertisement."
+  - title: "ESPHome — b_parasite component"
+    url: "https://esphome.io/components/sensor/b_parasite.html"
+    description: "Decodes the legacy custom advertisement (soil moisture, temp, humidity, battery, illuminance)."

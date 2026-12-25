@@ -6,13 +6,17 @@ device:
   name: "Fardriver ND-series Motor Controller"
   manufacturer: "Nanjing Fardriver Controller Co."
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "motor"
   notes: >
     Sine-wave (FOC) brushless motor controller used across the Chinese
     light-EV supply chain: QS Motor hub-motor kits, e-motorcycle builds, and
     classic-scooter EV conversions. Reached over BLE by the vendor "FarDriver"
-    Android app, which shows live speed / pack voltage / current / RPM /
-    temperatures / SOC and writes tunable parameters (gear-mode curves, speed
+    Android app (package com.Niuding.MotorNet6), which shows live speed / pack
+    voltage / current / RPM / temperatures / SOC and writes tunable parameters
+    (gear-mode curves, speed
     limit, regen, throttle response). This is the "connected by app" layer on
     app-tethered scooter conversions, so it is the local-first target: a rider
     dashboard and a mode switch that do not depend on a vendor app.
@@ -30,7 +34,8 @@ device:
     CRC16: poly 0x8005, init 0x7F3C, refin true, refout true, xorout false
     (implemented vendor-side as a dual hi/lo lookup table seeded a=0x3C,
     b=0x7F). Writes use a shorter variable-length form (typically 8 bytes)
-    with flags=1: magic, length, address pair, payload, CRC.
+    with flags=1: magic, length, address byte sent twice (addr, addr_confirm),
+    payload, CRC.
 
     FLAG (per-unit, must be confirmed on YOUR controller): the BLE service and
     characteristic UUIDs are NOT constant across units. Fardriver controllers
@@ -39,21 +44,26 @@ device:
     this spec are the commonly observed HM-10-style pair and are a STARTING
     POINT, not a guarantee -- confirm with an nRF Connect scan before trusting
     them. VERIFICATION: framing/CRC and field offsets `reported` (documented by
-    community work, not reproduced by us); UUIDs `hypothesis` (per-unit, seen in
-    one community implementation). Nothing here is `confirmed` -- no capture has
-    been taken from a physical unit.
+    several independent community implementations, not reproduced by us); the
+    0xFFE0 service + 0xFFEC characteristic transport and the CRC byte order are
+    corroborated by a physical-unit GATT dump and CRC-verified vendor-app write
+    captures, but UUIDs remain per-unit and must still be confirmed on YOUR
+    controller.
 
     WRITE PATH (documented, flagged advanced): parameter writes use a shorter
     variable-length frame with flags=1 -- magic 0xAA, computed length, address
-    pair, payload, CRC16 (same CRC as above, computed over the frame). System
-    commands write 0x88 XX to address 0xA0 (self-balance, data gather, reset).
+    byte sent twice (addr, addr_confirm), payload, CRC16 (same CRC as above,
+    computed over the frame). System commands write 0x88 XX to address 0xA0
+    (self-balance, data gather, reset).
     Every write command in this spec carries `advanced: true`: they change
     speed limiting, regen and current limits on a road-going vehicle. That is a
     signpost, not a gate -- consumers should keep them available behind a
     deliberate action and show the reason at that moment, not hide them.
     Writes are excluded from autodetection -- discovery is scan-and-read only.
     The frame SHAPE is `reported` (derived from community RE, not reproduced
-    here); exact per-parameter payload encodings and CRC byte order are
+    here) and the CRC byte order is now verified little-endian (crc_lo then
+    crc_hi) against CRC-checked vendor-app write frames (e.g.
+    AA C6 A0 A0 88 05 04 CC); exact per-parameter payload encodings remain
     `hypothesis` and must be confirmed against an HCI capture of the vendor app
     on your own unit, on a stand, with the wheel off the ground.
 
@@ -69,8 +79,12 @@ device:
     for the confirmation procedure and for the Votol EM-series alternative.
   # NO automatic identification or discovery block, deliberately.
   #
-  # The only advertised signal we have is service 0xFFE0, which is the generic
-  # HM-10/HM-19 BLE-UART service, not a Fardriver signature. It is already
+  # The advertised signals are weak and per-unit. Some modules do advertise
+  # service 0xFFE0, but that is the generic HM-10/HM-19 BLE-UART service, not
+  # a Fardriver signature -- and many HM-10/BT05 bridge modules advertise by
+  # NAME only (observed local names: CONTROLDM, FD-*, ND*, FARDRIVER, HMSoft,
+  # BT05), with no service UUID in the advertisement at all, so a UUID
+  # hardware filter silently drops those units. 0xFFE0 is already
   # claimed as the sole identification signal by motool-slacker.yaml, and
   # SP107E LED controllers advertise it too, so a registry matcher keying on
   # it would classify one advertisement as several different devices -- and
@@ -83,6 +97,17 @@ device:
   # a unique local-name prefix, manufacturer-specific advertisement data, or a
   # read-only framing probe (subscribe and confirm 16-byte 0xAA status frames).
   # Until then this device is documented for manual selection only.
+  discovery:
+    none: >
+      Deliberate, and the reasoning is in the comment above rather than in an
+      absence: no signal in the advertisement distinguishes a Fardriver
+      controller from anything else. The BLE bridge modules these controllers
+      ship with advertise service 0xFFE0 -- the generic HM-10/HM-19 BLE-UART
+      service, already claimed by motool-slacker and advertised by SP107E LED
+      controllers too -- and many advertise by name only, with no service UUID
+      at all. Matching on what is there would associate this spec's telemetry,
+      or one of its writes, with unrelated hardware. Manual selection only
+      until a discriminating signal exists.
 
   setup:
     required: false
@@ -98,8 +123,13 @@ device:
       - type: "ble_direct"
         description: >
           Connect to the controller's BLE bridge and enable notifications on
-          the telemetry characteristic. Telemetry begins immediately; no
-          handshake or keep-alive is required.
+          the telemetry characteristic. On many units telemetry then begins
+          immediately with no handshake or keep-alive, but this is
+          unit/firmware/state-dependent: some units only start streaming
+          after the data-gather system command (0x88 0x06 to address 0xA0),
+          and the vendor app sends a login command (0x13 sub 0x07) before
+          notifications flow. A consumer must be prepared to send the start
+          command.
         verified: false
     factory_reset:
       applicable: false
@@ -117,36 +147,56 @@ device:
     credentials:
       wifi_passphrase_protection: "not_applicable"
       notes: >
-        No WiFi and no account. BLE range is the access control, which is to
-        say there is effectively none -- a consideration for a device whose
-        spec carries advanced writes.
+        No WiFi and no account; observed units connect and subscribe with no
+        pairing, bonding or key exchange. An optional Bluetooth
+        password/binding system does exist (command 0x13 family; community RE
+        notes the fixed password is product-number related), so a unit with a
+        password set may gate writes -- telemetry clients work without it.
+        Otherwise BLE range is the access control, which is to say there is
+        effectively none -- a consideration for a device whose spec carries
+        advanced writes.
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
   - uuid: "0000ffe0-0000-1000-8000-00805f9b34fb"
     name: "Fardriver BLE Bridge Service"
     characteristics:
       - uuid: "0000ffec-0000-1000-8000-00805f9b34fb"
-        name: "Telemetry Notify"
-        properties: ["notify"]
-      - uuid: "0000ffe1-0000-1000-8000-00805f9b34fb"
-        name: "Serial Data"
-        properties: ["read", "write", "write_without_response", "notify"]
+        name: "Telemetry / Serial Data"
+        properties: ["notify", "write", "write_without_response"]
         notes: >
-          Write frames: [0xAA, length, addr_hi, addr_lo, payload..., crc_lo, crc_hi]
-          with flags=1 in the length/ID nibble; typically 8 bytes total. CRC16 is
-          poly 0x8005, init 0x7F3C, refin/refout true, computed over the frame.
+          Single data characteristic on observed units: status frames arrive
+          as notifications here AND the vendor app's writes go here too
+          (value handle 0x0010 in a physical-unit GATT dump). No separate
+          0xFFE1 "Serial Data" characteristic has been observed in any
+          implementation or GATT dump -- the earlier FFE1 entry here was an
+          HM-10-datasheet assumption.
+          Write frames: [0xAA, length, addr, addr_confirm, payload..., crc_lo, crc_hi]
+          with flags=1 in the length/ID nibble; typically 8 bytes total. The
+          register address is ONE byte sent TWICE (addr, addr_confirm), not a
+          16-bit hi/lo pair -- the CRC-verified vendor-app capture
+          AA C6 A0 A0 88 05 04 CC writes 0x88 0x05 to address 0xA0. CRC16 is
+          poly 0x8005, init 0x7F3C, refin/refout true, computed over the frame
+          and stored little-endian (crc_lo then crc_hi; verified against
+          those captures).
           `{length}` and `{crc}` are DERIVED by the consumer from the rest of the
           frame, not supplied by the caller; they are declared as parameters only
           so a generic serializer knows their width. `{data}` is the caller's
           little-endian register payload.
-          CRC byte order is unverified -- confirm against a capture before use.
           All commands here are advanced: they retune a road-going vehicle.
         commands:
           write_parameter:
             description: >
-              Generic parameter write to a controller register. `address` is the
-              16-bit register address (see the config register table in the device
-              doc); `data` is the little-endian value for that register.
+              Generic parameter write to a controller register. The one-byte
+              register address (see the config register table in the device
+              doc) is sent twice, as `addr` and `addr_confirm`; `data` is the
+              little-endian value for that register.
             verification: "hypothesis"
             advanced: true
             advanced_reason: >
@@ -157,34 +207,37 @@ services:
               insurance apply. Read and note the register's current value first --
               that is your restore path. Validate on a stand with the wheel off
               the ground.
-            template: [0xAA, "{length}", "{addr_hi}", "{addr_lo}", "{data}", "{crc}"]
+            template: [0xAA, "{length}", "{addr}", "{addr_confirm}", "{data}", "{crc}"]
             parameters:
               length:
                 type: "uint8"
                 min: 4
                 max: 32
-              addr_hi:
+              addr:
                 type: "uint8"
                 min: 0
                 max: 255
-              addr_lo:
+              addr_confirm:
                 type: "uint8"
                 min: 0
                 max: 255
               data:
                 type: "bytes"
-                min: 1
-                max: 26
+                min_length: 1
+                max_length: 26
               crc:
                 type: "bytes"
-                min: 2
-                max: 2
+                min_length: 2
+                max_length: 2
           system_command:
             description: >
               System command: writes 0x88 followed by a subcommand byte to address
-              0xA0. Known subcommands cover self-balance/calibration, data gather
-              and controller reset; the exact subcommand byte values must be
-              captured from the vendor app before use.
+              0xA0 (sent twice, per the address-duplication convention). Community
+              docs list subcommands 0x01..0x0F, including 0x02
+              self-learning/balance, 0x05/0x0F reset-related, and 0x06 start data
+              gathering (fd-tuner sends 0x88 0x06 to 0xA0 to start streaming);
+              confirm the exact byte for your unit against a vendor-app capture
+              before use.
             verification: "hypothesis"
             advanced: true
             advanced_reason: >
@@ -193,7 +246,7 @@ services:
               drive the motor until it is reconfigured, so archive the parameter
               registers you care about before sending one. Vehicle stationary,
               on a stand -- never while moving.
-            template: [0xAA, "{length}", 0x00, 0xA0, 0x88, "{subcommand}", "{crc}"]
+            template: [0xAA, "{length}", 0xA0, 0xA0, 0x88, "{subcommand}", "{crc}"]
             parameters:
               length:
                 type: "uint8"
@@ -205,8 +258,8 @@ services:
                 max: 255
               crc:
                 type: "bytes"
-                min: 2
-                max: 2
+                min_length: 2
+                max_length: 2
 
 entities:
   - platform: "sensor"
@@ -250,3 +303,35 @@ entities:
   - platform: "sensor"
     name: "Ride Mode"
     state_characteristic: "0000ffec-0000-1000-8000-00805f9b34fb"
+
+helpful_urls:
+  - title: "Fardriver controller manual (PDF, vendor-hosted)"
+    url: "https://www.far-driver.com/wp-content/uploads/Fardriver-controller-Manual.pdf"
+    kind: "manual"
+    description: >
+      Vendor manual for the ND-series controllers this spec covers.
+  - title: "Fardriver: download centre"
+    url: "https://www.far-driver.com/download/"
+    kind: "vendor_support"
+    description: >
+      Vendor index. Note the vendor gates some downloads behind a password obtained from sales.
+
+remaining_unknowns:
+  - >
+    None of the nine telemetry entities on 0xFFEC has a format block, and one
+    cannot be written: each 16-byte notification is one block of a 512-byte
+    device-memory image, selected by the 6-bit block ID in byte 1 through a
+    55-entry address table, and the readings sit at image offsets that land
+    in different blocks — per the community implementations (bobecek79,
+    fd-tuner, EKSR, jackhumbert; they agree in substance) image 0xE8 word 0
+    is pack voltage in 0.1 V and word 2 the signed line current in 0.25 A
+    (negative = regen), image 0xE2 word 3 is raw motor RPM, image 0xF4
+    word 0 is motor temperature and byte 3 the state of charge, and image
+    0xD6 word 5 is controller temperature. A flat offset table has no way
+    to say "byte 1 selects the block"; what is missing from the schema is a
+    frame/block selector and a reassembly step. Until then the entities
+    keep their names and units and a consumer decodes the image itself.
+  - >
+    The scaling of throttle depth, vehicle speed (which the community derives
+    from RPM and a wheel-size parameter rather than reading directly) and
+    the ride-mode code have not been pinned to image offsets in this spec.

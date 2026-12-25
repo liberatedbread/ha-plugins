@@ -6,7 +6,10 @@ device:
   name: "iTag BLE Key Finder"
   manufacturer: "Unbranded / various OEMs"
   manufacturer_status: "unsupported"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "tracker"
   notes: >
     Ultra-cheap ($1-2) BLE key finder / anti-loss tracker. CR2032 battery,
     LED and buzzer. Hard-coded public MAC address — a privacy concern
@@ -15,12 +18,16 @@ device:
     PROTOCOL: three standard BLE services:
     - Immediate Alert service (0x1802): characteristic 0x2A06 for
       triggering buzzer/LED. Write 0x00=off, 0x01=mild alert, 0x02=high
-      alert (buzzer + LED).
+      alert (buzzer + LED). Some units also expose NOTIFY on 0x2A06
+      (thejeshgn nRF Connect dump).
     - Battery service (0x180F): characteristic 0x2A19 for reading battery
-      percentage.
+      percentage. Not universal — many tags do not provide this service
+      (ESPHome, Gadgetbridge).
     - Button service (0xFFE0): characteristic 0xFFE1 for button-press
       notifications. Nearly every iTag manufacturer uses this quasi-standard
       characteristic for button events.
+    Some units additionally expose the standard Link Loss service (0x1803)
+    — a candidate extra identification signal (itracing2).
 
     BUTTON NOTIFICATIONS: subscribe to 0xFFE1 notifications. Device sends
     data on each button press. The CCCD descriptor (0x2902) may not exist
@@ -29,10 +36,18 @@ device:
 
     BONDING: community reports that some models drain batteries rapidly
     if NOT bonded. Bonding is recommended but not strictly required for
-    operation.
+    operation — and it can CRASH some models: Gadgetbridge warns "some
+    models might crash when you try to do so" and uses BONDING_STYLE_ASK
+    because some iTag devices do not support bonding.
 
     DISCOVERY: advertised name patterns vary ("iTAG", "itag", "ITAG",
     etc.). Service UUIDs 0x1802, 0x180F, and 0xFFE0 are present.
+
+    HARDWARE VARIES across units: Beken BK3431 or Lenze ST17H25/ST17H26
+    (Telink TLSR8266-compatible) SoCs, with multiple PCB revisions in the
+    wild. Gadgetbridge warns that many different chipsets and software
+    versions ship under the iTag name — per-unit behaviour/stability is
+    not guaranteed.
 
     CONFIDENCE: HIGH for alert service, button service, battery service
     UUIDs and characteristics — sourced from thejeshgn.com RE blog,
@@ -58,11 +73,16 @@ device:
     required: false
     confidence: "medium"
     notes: >
-      Bonding recommended to prevent battery drain (community reports).
-      Basic alert and button functions work without bonding.
+      Bonding recommended to prevent battery drain (community reports) —
+      but bonding can crash some models (Gadgetbridge), so offer it as an
+      opt-in. Basic alert and button functions work without bonding.
     methods:
       - type: "ble_direct"
-        verified: true
+        # The services used here are SIG-standard (0x1802 Immediate Alert,
+        # 0x180F Battery), so the flow is well founded — but it is community
+        # documentation rather than a run against hardware here, which is what
+        # `verified` claims. Hence false, matching the block's medium confidence.
+        verified: false
         description: >
           Scan for 0x1802 Immediate Alert service, connect, optionally bond.
           Subscribe to 0xFFE1 for button notifications.
@@ -107,6 +127,13 @@ device:
         No auth. Hard-coded public MAC address is a privacy tracking
         risk. Warn users that the MAC can be used to track the tag.
 
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
   - uuid: "00001802-0000-1000-8000-00805f9b34fb"
     name: "Immediate Alert Service"
@@ -115,11 +142,32 @@ services:
     characteristics:
       - uuid: "00002a06-0000-1000-8000-00805f9b34fb"
         name: "Alert Level"
-        properties: ["write", "write_without_response"]
+        properties: ["write", "write_without_response", "notify"]
         notes: >
           Write alert level: 0x00=off, 0x01=mild alert, 0x02=high alert
           (activates buzzer + LED). Write-without-response is commonly
-          supported.
+          supported. NOTIFY is also exposed on at least some units
+          (thejeshgn nRF Connect dump).
+        commands:
+          alert_off:
+            description: "Stop the alert: standard Immediate Alert level 0x00 (No Alert). Source: BLE Immediate Alert Service spec plus the community RE cited in device notes."
+            verification: "reported"
+            value: [0x00]
+          alert_mild:
+            description: "Mild alert: standard Immediate Alert level 0x01."
+            verification: "reported"
+            value: [0x01]
+          alert_high:
+            description: "High alert: standard Immediate Alert level 0x02 — buzzer plus LED."
+            verification: "reported"
+            value: [0x02]
+
+  - uuid: "00001803-0000-1000-8000-00805f9b34fb"
+    name: "Link Loss Service"
+    notes: >
+      Standard BLE Link Loss service. Present on some units only
+      (itracing2 BluetoothLEService.java) — candidate additional
+      identification signal.
 
   - uuid: "0000ffe0-0000-1000-8000-00805f9b34fb"
     name: "Button Service"
@@ -134,22 +182,68 @@ services:
           Button press notifications. CCCD descriptor 0x2902 may not exist
           on all models — use direct subscribe if CCCD write fails.
           Double-click detection with ~300ms debounce window.
+          Each press produces one notification carrying a single byte; the
+          open-source clients (itracing2, thejeshgn's write-up, ESPHome's
+          ble_client examples) treat the arrival of the notification as the
+          press and report the byte as 0x01. Reported, not confirmed on
+          hardware by this project. There is no release event — a consumer
+          should latch the press and clear it itself.
+        format:
+          - offset: 0
+            length: 1
+            name: "button_event"
+            type: "uint8"
+            notes: >
+              0x01 on a press. If a unit sends a different non-zero value,
+              treat any notification as a press rather than matching the
+              byte.
 
   - uuid: "0000180f-0000-1000-8000-00805f9b34fb"
     name: "Battery Service"
+    notes: >
+      Not universal — many tags do not provide this service (ESPHome:
+      "many tags will not provide this service"; Gadgetbridge agrees).
     characteristics:
       - uuid: "00002a19-0000-1000-8000-00805f9b34fb"
         name: "Battery Level"
         properties: ["read", "notify"]
         notes: "Read battery percentage (uint8, 0-100)."
+        format:
+          - offset: 0
+            length: 1
+            name: "battery_level"
+            type: "uint8"
+            unit: "%"
+            device_class: "battery"
 
 entities:
   - platform: "switch"
     name: "Alert"
     state_characteristic: "00002a06-0000-1000-8000-00805f9b34fb"
+    commands:
+      turn_on: "alert_high"
+      turn_off: "alert_off"
   - platform: "binary_sensor"
     name: "Button"
     state_characteristic: "0000ffe1-0000-1000-8000-00805f9b34fb"
+    state_mapping:
+      value: "button_event"
+      on_when: "nonzero"
+    notes: >
+      A momentary event, not a level: the tag notifies once per press and
+      never reports release, so a consumer shows the press and clears it
+      after a short hold.
   - platform: "sensor"
     name: "Battery"
+    device_class: "battery"
+    unit: "%"
     state_characteristic: "00002a19-0000-1000-8000-00805f9b34fb"
+    state_mapping:
+      value: "battery_level"
+
+helpful_urls:
+  - title: "iTag user manual (Internet Archive)"
+    url: "https://web.archive.org/web/20170308134043/http://manualzz.com:80/doc/6467956/itag-user-manual"
+    kind: "manual"
+    description: >
+      Manual for the generic iTag tracker platform. Archived because the live host refuses automated requests; these are unbranded ODM devices with no vendor site to point at.

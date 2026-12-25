@@ -1,312 +1,383 @@
 # M6 Smart Fitness Band — Device Spec
-# Generated from static analysis of com.veryfit.multi (Veryfit 2.0 APK)
-# APK source: APKPure via apkeep
-# APK SHA-256: 98fab69b465f77f84b44d7ea859678a115474999691e72b2c814716a8aa6d530
+# Copyright 2026 Pigs Can Fly Labs LLC
+# SPDX-License-Identifier: Apache-2.0
 #
-# Hardware RE: rbaron.net (Telink TLSR8232 SoC, ST7735 OLED, PPG sensor)
-# Software RE: static analysis of decompiled smali from companion APK
+# Hardware RE: rbaron.net teardown (Telink TLSR8232 SoC, ST7735 TFT LCD)
+#   + stock firmware dump (rbaron/m6-reveng dumped/flash.bin, SHA-256
+#   674a8b78e6f27fdc61caf5f986d001f7958c211bc955614570b25f811bb1c300)
+# Protocol RE: xor.co.za full reverse engineering of the identical LT716
+#   platform (FitPro app, NUS transport, 0xCD-framed commands, Telink OTA)
 #
-# NOTE: The companion app package ID for the M6 band is UNCONFIRMED.
-# com.veryfit.multi (Veryfit 2.0) is a generic fitness band app compatible
-# with many cheap Chinese smart bands. All UUIDs below are recovered from
-# the Veryfit 2.0 APK and may apply to the M6 band but are not confirmed
-# against hardware.
+# RE-TARGETED 2026-07-31: this spec previously documented the Veryfit 2.0
+# (com.veryfit.multi) 0AF0 protocol as the M6's protocol. The M6's own stock
+# firmware disproves that attribution: no 0AF0 UUID exists anywhere in the
+# 512 kB flash; the on-device GATT table is Nordic UART Service + Telink OTA
+# with an LT716_OTA identity. The Veryfit analysis is preserved at the
+# bottom as a clearly-labeled mis-attribution note, and promoted to its own
+# spec: device-specs/devices/veryfit-2-fitness-band.yaml.
 
 device:
   name: "M6 Smart Fitness Band"
   manufacturer: "Unknown (AliExpress generic / Mi Band clone)"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "fitness"
   notes: >
     The M6 Smart Fitness Band is a ~$6 Mi Band clone sold on AliExpress.
-    Hardware uses Telink TLSR8232 SoC with ST7735 OLED display, PPG heart
-    rate sensor, and vibration motor. The companion app is unconfirmed;
-    com.veryfit.multi (Veryfit 2.0) is a plausible generic fitness app.
+    Hardware (rbaron.net teardown): Telink TLSR8232 SoC (16 kB SRAM, 512 kB
+    flash, SWS debug), ST7735-driven 0.96" 160x80 color TFT LCD (the ST7735
+    is a TFT LCD controller, NOT OLED), vibration motor, ~100 mAh LiPo with
+    USB charging, and a (most likely) fake PPG heart-rate sensor.
 
-    The Veryfit 2.0 app uses a single custom 128-bit BLE service multiplexing
-    all device functions through four characteristics (normal write/notify and
-    health write/notify). Commands are 20-byte fixed-length frames with a
-    command ID at byte 0 and a sub-command key at byte 1.
+    The M6 is an LT716-platform device speaking the FitPro protocol — stock
+    firmware strings: "LT716(G)" (model string), firmware version V0.0.4.
+    The advertised BLE Complete Local Name is "M6" (AD structure 03 09 4d
+    36 in the stock firmware; "M6" is also the GAP device-name value);
+    "LT716" survives as a model/string artifact and "LT716_OTA" appears
+    only in OTA mode. Vendor listings pair the M6 with the FitPro app
+    (package xfkj.fitpro). Transport is a Nordic UART Service (NUS)
+    variant whose UUIDs end …e50e24dcca9d rather than the stock …dcca9e
+    (deliberate, see services): write commands to 6e400002, notify on
+    6e400003. Commands
+    are 0xCD-prefixed, length-framed packets (e.g. find-me =
+    CD000612010B000101), max 20 bytes per write, per the xor.co.za RE of the
+    identical platform.
 
-    BLE connection flow: scan for service 00000AF0, connect, enable
-    notifications on NOTIFY_UUID_NORMAL and NOTIFY_UUID_HEALTH, then
-    send commands on WRITE_UUID_NORMAL / WRITE_UUID_HEALTH.
+    OTA is the Telink OTA service 00010203-0405-0607-0809-0a0b0c0d1912
+    (OTA-mode identity "LT716_OTA"): prepare 0x00FF, start 0x01FF, end
+    0x02FF + index/~index + CRC16, 16-byte blocks. CAUTION: issuing
+    OTA-start on the wrong handle can soft-brick the band, recoverable only
+    via SWS flashing.
 
-    Research status: APK acquired, decompiled to smali. All UUIDs and
-    command IDs recovered. Byte-level payload formats are inferred from
-    smali field layouts and health data parser logic — HCI snoop needed
-    to confirm exact payload encoding.
+    "M6" is a multi-variant marketing name: at least one Alibaba listing
+    shows a Phy6222-based "M6", and other M6 clones may differ again. This
+    spec covers the TLSR8232/LT716 unit that rbaron tore down and that the
+    firmware evidence above comes from.
 
+    Research status: stock firmware GATT table mapped from the flash dump;
+    wire protocol taken from xor.co.za's LT716/FitPro RE. Command coverage
+    beyond the documented example frames still needs on-wire confirmation.
   identification:
-    service_uuids:
-      - "00000af0-0000-1000-8000-00805f9b34fb"
+    # No service_uuids: the stock firmware's advertising data carries no
+    # service UUID at all (see notes), so listing the NUS UUID here would be
+    # a signal the band never sends.
+    local_name_prefix: "M6"
+    manufacturer_data:
+      company_id: 13388
+      company_id_hex: "0x344C"
+      description: >
+        Not an assigned identifier: the stock firmware's advertisement holds
+        an AD type 0xFF structure whose first two bytes are 4c 34 ("L4" in
+        wire order) followed by six bytes of the band's own Bluetooth
+        address, byte-reversed. Probably common to the LT716/FitPro
+        platform rather than to the M6; a shape, not a discriminator.
+    notes: >
+      Read out of the stock firmware (rbaron/m6-reveng flash and RAM
+      dumps), not seen on-air by this repo. The live buffers in the RAM
+      dump hold a Complete Local Name AD reading "M6" (03 09 4d 36) and an
+      advertising packet of flags 0x05, appearance 0x0180 (03 19 80 01) and
+      the manufacturer data above; which of the two packets (advertisement
+      or scan response) carries the name is not established. In OTA mode
+      the name is "LT716_OTA" with the same flags/appearance/manufacturer
+      data. The Nordic-UART-style service 6e400001-…-e50e24dcca9d is in the
+      GATT table only. Gadgetbridge's FitPro support also recognises the
+      family by name alone (M6*, M4*, LH716 and others).
 
+  discovery:
+    methods:
+      - type: "ble_scan"
+        ble:
+          local_name:
+            match: "prefix"
+            value: "M6"
+          manufacturer_data:
+            company_id: 13388
+            description: >
+              4c 34 then the band's Bluetooth address byte-reversed (six
+              bytes); no fixed payload to match. Firmware-derived.
+          notes: >
+            The name is the only product-level signal, and "M6" is a short,
+            reused marketing name (a Phy6222-based "M6" exists), so confirm
+            after connecting: the GATT table carries service
+            6e400001-b5a3-f393-e0a9-e50e24dcca9d with the 0xCD-framed
+            protocol on 6e400002/6e400003.
+    identity:
+      stable_keys: ["address"]
+      display: "local_name"
+      notes: >
+        The advertised manufacturer data repeats the address, so the address
+        type (public vs random) is worth recording on first scan; not
+        established.
+    static_ip_required: false
+
+  setup:
+    required: false
+    confidence: low
+    notes: >
+      The band needs no provisioning. It advertises as "M6" (no service
+      UUID in the advertisement) and accepts commands from any client that connects;
+      the FitPro protocol involves no pairing or bonding — none of the
+      scanning or commanding requires that anything actually pair (xor.co.za).
+    methods:
+      - type: ble_direct
+        description: >
+          Connect over GATT, enable notifications on the NUS RX
+          characteristic (6e400003), then write 0xCD-framed command packets
+          to the NUS TX characteristic (6e400002).
+        verified: false
+        ble:
+          pairing_required: false
+        steps:
+          - action: "Wake the band by pressing its touch button so it advertises."
+            actor: user
+          - action: "Scan for the BLE name M6 (the advertisement carries no service UUID), connect over GATT and find service 6e400001-b5a3-f393-e0a9-e50e24dcca9d."
+            actor: client
+          - action: "Enable notifications on 6e400003-b5a3-f393-e0a9-e50e24dcca9d via the standard CCCD."
+            actor: client
+          - action: >
+              Write 0xCD-prefixed length-framed command packets (max 20 bytes
+              per write) to 6e400002-b5a3-f393-e0a9-e50e24dcca9d.
+            actor: client
+            expect: "Responses arrive as notifications on 6e400003."
+    factory_reset:
+      applicable: "unknown"
+      confidence: low
+      effect: >
+        Not established over the wire: no factory-reset command is documented
+        for the LT716/FitPro platform. The band's own menu offers a restore,
+        so something exists — but what it clears, and whether it drops the
+        bind state a client cares about, is unknown. CAUTION: the Telink OTA
+        path is the dangerous corner — issuing OTA-start (0x01FF) on the wrong
+        handle can soft-brick the band, recoverable only via SWS flashing. Not
+        stated rather than guessed.
+      procedures:
+        - name: "Restore factory settings from the band's own menu"
+          glyph: "generic/on-screen-menu.svg"
+          verified: false
+          basis: >
+            The V6 heart-rate smart bracelet instruction manual for this
+            hardware class. On-device only — it says nothing about what the
+            restore clears, and no equivalent BLE command has been identified.
+          power_state: "on"
+          steps:
+            - action: "Swipe to the More screen on the band."
+              actor: "user"
+            - action: "Select the restore-factory-settings entry and press the touch area to confirm."
+              actor: "user"
+              expect: "The band restores its factory settings. What that includes is not documented."
+    rejoin:
+      in_place_supported: true
+      requires_factory_reset: false
+      notes: >
+        The band joins no network. Any client may connect once the previous one
+        disconnects.
+    credentials:
+      wifi_passphrase_protection: not_applicable
+      stored_on_device: []
+      issued_to_client: []
+      notes: >
+        BLE-only; no WiFi passphrase crosses the link. No authentication of any
+        kind, so health data is readable by anyone in range.
+
+  pairing:
+    required: false
+    confidence: "medium"
+    security_mode: "none"
+    bonding: "none"
+    enter_pairing_mode:
+      required: false
 services:
-  - uuid: "00000af0-0000-1000-8000-00805f9b34fb"
-    name: "Veryfit Primary Service"
+  # NOT a typo for the stock NUS UUID (…dcca9e). This firmware's GATT table
+  # holds 6e40000{1,2,3}-b5a3-f393-e0a9-e50e24dcca9d and has no …dcca9e UUID
+  # anywhere in its 512 kB flash (rbaron/m6-reveng dump, offsets below), and
+  # Gadgetbridge's FitPro support (FitProConstants) uses the same …9d
+  # UUIDs. A client looking for the stock NUS UUID will not find the band.
+  - uuid: "6e400001-b5a3-f393-e0a9-e50e24dcca9d"
+    name: "Nordic UART Service (FitPro transport)"
     notes: >
-      Single custom service that multiplexes all device functions.
-      Four characteristics: normal channel (commands + responses) and
-      health data channel (bulk health data sync + responses).
+      Nordic-UART-style service with a non-standard last byte (…dcca9d, not
+      the stock …dcca9e) — the transport of the FitPro/LT716 protocol,
+      confirmed in the stock M6 firmware GATT table (UUIDs found at flash
+      offsets 0x1b160 / 0x1ab34 / 0x1ab54). Commands are 0xCD-prefixed,
+      length-framed packets, max 20 bytes per write. Full protocol writeup
+      for the identical platform: xor.co.za, "Hacking a smartwatch" (2022).
     characteristics:
-      - uuid: "00000af6-0000-1000-8000-00805f9b34fb"
-        name: "Normal Write"
-        notes: >
-          Write-only characteristic for sending commands to the device.
-          Commands use 20-byte fixed-length frames: byte 0 = command ID,
-          byte 1 = sub-command key, bytes 2-19 = payload.
-          Used for: get info, settings, bind/unbind, notify, app control,
-          ware update.
+      - uuid: "6e400002-b5a3-f393-e0a9-e50e24dcca9d"
+        name: "NUS TX (command write)"
         properties: ["write", "write_without_response"]
+        notes: "Command channel: 0xCD-prefixed length-framed packets."
         commands:
-          get_basic_info:
-            description: "Request device basic info (battery status, bind flag, current mode)."
-            verification: "hypothesis"
-            value: [0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          get_battery:
-            description: "Request battery level."
-            verification: "hypothesis"
-            value: [0x02, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          get_mac_address:
-            description: "Request device MAC address."
-            verification: "hypothesis"
-            value: [0x02, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          get_function_info:
-            description: "Request device function/capability info."
-            verification: "hypothesis"
-            value: [0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          get_time:
-            description: "Request current device time."
-            verification: "hypothesis"
-            value: [0x02, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          get_real_time:
-            description: "Request real-time data (steps, calories, distance, active time, heart rate)."
-            verification: "hypothesis"
-            value: [0x02, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_time:
-            description: "Sync time to device. Payload: year(2) month(1) day(1) hour(1) minute(1) second(1)."
-            verification: "hypothesis"
-            value: [0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-            parameters:
-              year:
-                type: "uint16"
-                min: 2000
-                max: 2099
-              month:
-                type: "uint8"
-                min: 1
-                max: 12
-              day:
-                type: "uint8"
-                min: 1
-                max: 31
-              hour:
-                type: "uint8"
-                min: 0
-                max: 23
-              minute:
-                type: "uint8"
-                min: 0
-                max: 59
-              second:
-                type: "uint8"
-                min: 0
-                max: 59
-          set_alarm_clock:
-            description: "Set alarm clock. Payload format TBD."
-            verification: "hypothesis"
-            value: [0x03, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_user_info:
-            description: "Set user info (gender, age, height, weight, stride). Payload format TBD."
-            verification: "hypothesis"
-            value: [0x03, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_units:
-            description: "Set unit preferences (metric/imperial, 12/24h, language, temp unit)."
-            verification: "hypothesis"
-            value: [0x03, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_multi_target:
-            description: "Set daily targets (steps, calories, distance). Payload format TBD."
-            verification: "hypothesis"
-            value: [0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_sedentariness:
-            description: "Configure sedentary reminder."
-            verification: "hypothesis"
-            value: [0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_anti_lost:
-            description: "Configure anti-lost (disconnect alert)."
-            verification: "hypothesis"
-            value: [0x03, 0x21, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_hand:
-            description: "Set handedness (left/right wrist)."
-            verification: "hypothesis"
-            value: [0x03, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_heart_rate_mode:
-            description: "Configure heart rate auto-detect mode."
-            verification: "hypothesis"
-            value: [0x03, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_heart_rate_range:
-            description: "Set heart rate alert range."
-            verification: "hypothesis"
-            value: [0x03, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_find_phone:
-            description: "Enable/disable find phone function on band."
-            verification: "hypothesis"
-            value: [0x03, 0x26, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_wrist_gesture:
-            description: "Configure wrist raise-to-wake gesture."
-            verification: "hypothesis"
-            value: [0x03, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_do_not_disturb:
-            description: "Configure do-not-disturb mode."
-            verification: "hypothesis"
-            value: [0x03, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_music_control:
-            description: "Configure music control on band."
-            verification: "hypothesis"
-            value: [0x03, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_message_settings:
-            description: "Configure message notification settings."
-            verification: "hypothesis"
-            value: [0x03, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          set_one_key_restore:
-            description: "Factory reset / restore defaults."
-            verification: "hypothesis"
-            value: [0x03, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          bind_device:
-            description: "Bind/pair with the device."
-            verification: "hypothesis"
-            value: [0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          unbind_device:
-            description: "Unbind/unpair from the device."
-            verification: "hypothesis"
-            value: [0x04, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          incoming_call:
-            description: "Send incoming call notification. Payload includes caller name/number — format TBD (multi-packet)."
-            verification: "hypothesis"
-            value: [0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          incoming_call_status:
-            description: "Update call status (accept/refuse). Value byte at offset 2: 0x01=accept, 0x02=refuse."
-            verification: "hypothesis"
-            value: [0x05, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          incoming_message:
-            description: "Send incoming message notification. Payload includes app type, sender, content — format TBD (multi-packet)."
-            verification: "hypothesis"
-            value: [0x05, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          app_control_camera:
-            description: "Trigger camera shutter from band."
-            verification: "hypothesis"
-            value: [0x06, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          app_control_find_band:
-            description: "Make band vibrate (find wristband)."
-            verification: "hypothesis"
-            value: [0x06, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          restart_device:
-            description: "Restart the device."
-            verification: "hypothesis"
-            value: [0xf0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          firmware_update:
-            description: "Initiate firmware/ware update mode."
-            verification: "hypothesis"
-            value: [0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-
-      - uuid: "00000af7-0000-1000-8000-00805f9b34fb"
-        name: "Normal Notify"
-        notes: >
-          Notify characteristic for receiving command responses from the
-          device. Responses are 20-byte frames with same structure as commands:
-          byte 0 = command ID, byte 1 = key, bytes 2-19 = response payload.
-
-          Responses are received after enabling notifications on this
-          characteristic via the standard CCCD (00002902).
+          find_me:
+            description: "Make the band alert (find-my-band). Documented example frame from the LT716 platform RE."
+            locate: "both"
+            verification: "reported"
+            value: [0xCD, 0x00, 0x06, 0x12, 0x01, 0x0B, 0x00, 0x01, 0x01]
+      - uuid: "6e400003-b5a3-f393-e0a9-e50e24dcca9d"
+        name: "NUS RX (notify)"
         properties: ["notify"]
+        notes: "Responses and notifications from the band."
+
+  - uuid: "0000180f-0000-1000-8000-00805f9b34fb"
+    name: "Battery Service"
+    notes: "Standard BLE battery service, present in the stock firmware GATT table."
+    characteristics:
+      - uuid: "00002a19-0000-1000-8000-00805f9b34fb"
+        name: "Battery Level"
+        properties: ["read", "notify"]
+        notes: "Standard BLE Battery Level: one unsigned byte, 0-100 percent; no custom affine conversion."
         format:
           - offset: 0
             length: 1
-            name: "command_id"
+            name: "battery_percent"
             type: "uint8"
-          - offset: 1
-            length: 1
-            name: "key"
-            type: "uint8"
-          - offset: 2
-            length: 18
-            name: "payload"
-            type: "bytes"
+            unit: "%"
+            notes: "Standard Battery Level u8; valid range 0-100 percent."
 
-      - uuid: "00000af1-0000-1000-8000-00805f9b34fb"
-        name: "Health Write"
-        notes: >
-          Write characteristic for health data sync commands. Used for
-          requesting and controlling bulk health data transfers (step
-          history, sleep data, heart rate history, sports data).
-          Same 20-byte frame format as Normal Write.
-        properties: ["write", "write_without_response"]
-        commands:
-          health_sync_request:
-            description: "Request health data sync from device."
-            verification: "hypothesis"
-            value: [0x08, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          health_sync_success:
-            description: "Acknowledge successful health data sync batch."
-            verification: "hypothesis"
-            value: [0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-          health_data_send_finished:
-            description: "Signal end of health data transmission."
-            verification: "hypothesis"
-            value: [0x08, 0xee, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-
-      - uuid: "00000af2-0000-1000-8000-00805f9b34fb"
-        name: "Health Notify"
-        notes: >
-          Notify characteristic for receiving health data from the device.
-          Health data arrives as multiple 20-byte notification packets.
-          Sub-command keys indicate data type:
-            0x07 = heart rate details today
-            0x08 = heart rate details history
-            0x03 = sports details today
-            0x04 = sleep details today
-            0x05 = sports details history
-            0x06 = sleep details history
-            0xee = data send finished
-            0xff = error
-
-          Real-time data (from GetInfoCmd KEY_REAL_TIME, 0xA0): returns
-          12 bytes of data containing total_step, total_calories,
-          total_distances, total_active_time, and heart_rate.
-          Exact field widths and byte layout TBD — HCI snoop needed.
-        properties: ["notify"]
-        format:
-          - offset: 0
-            length: 1
-            name: "command_id"
-            type: "uint8"
-          - offset: 1
-            length: 1
-            name: "key"
-            type: "uint8"
-          - offset: 2
-            length: 18
-            name: "payload"
-            type: "bytes"
-
-  - uuid: "00001530-1212-efde-1523-785feabcd123"
-    name: "Nordic DFU Service"
+  - uuid: "0000180a-0000-1000-8000-00805f9b34fb"
+    name: "Device Information Service"
     notes: >
-      Standard Nordic Semiconductor Device Firmware Update service.
-      Handled by the Nordic DFU library (no.nordicsemi.android.dfu).
-      Used for over-the-air firmware updates. The DFU service and
-      its characteristics follow the standard Nordic DFU protocol.
-      Reference: Nordic nRF5 SDK DFU documentation.
+      Standard device information, present in the stock firmware GATT table
+      (the DIS region at flash offset ~0x1b174 holds 0x2A28 and 0x2A26 next
+      to the "V0.0.4" string; no 0x2A24 Model Number characteristic exists
+      in the GATT table).
     characteristics:
-      - uuid: "00001531-1212-efde-1523-785feabcd123"
-        name: "DFU Control Point"
-        notes: "Standard Nordic DFU control point characteristic."
-        properties: ["write", "notify"]
-      - uuid: "00001532-1212-efde-1523-785feabcd123"
-        name: "DFU Packet"
-        notes: "Standard Nordic DFU data packet characteristic."
-        properties: ["write_without_response"]
-      - uuid: "00001534-1212-efde-1523-785feabcd123"
-        name: "DFU Version"
-        notes: "Standard Nordic DFU version characteristic."
+      - uuid: "00002a28-0000-1000-8000-00805f9b34fb"
+        name: "Software Revision String"
         properties: ["read"]
+        notes: "Stock firmware value: \"V0.0.4\"."
+      - uuid: "00002a26-0000-1000-8000-00805f9b34fb"
+        name: "Firmware Revision String"
+        properties: ["read"]
+
+  - uuid: "00001812-0000-1000-8000-00805f9b34fb"
+    name: "Human Interface Device Service"
+    notes: >
+      Standard HID service (0x1812), present in the stock firmware GATT
+      table. Purpose on this band is undocumented — likely used by the
+      FitPro ecosystem for remote-control features; unverified.
+
+  - uuid: "00010203-0405-0607-0809-0a0b0c0d1912"
+    name: "Telink OTA Service"
+    notes: >
+      Telink OTA service (found at flash offsets 0x1ab78, 0x29218); the band
+      reboots into OTA mode under the identity "LT716_OTA". Flow per the
+      sibling LT716 platform: prepare 0x00FF, start 0x01FF, end 0x02FF +
+      index/~index + CRC16, 16-byte blocks. CAUTION: OTA-start on the wrong
+      handle can soft-brick the band; recovery requires SWS flashing
+      (rbaron's tlsr82-debugger-client works for this).
+    characteristics:
+      - uuid: "00010203-0405-0607-0809-0a0b0c0d2b12"
+        name: "Telink OTA Data"
+        properties: ["write", "write_without_response"]
+        notes: >
+          OTA data characteristic (found at flash offset 0x1ab1c, stored
+          byte-reversed like the rest of the Telink GATT table). Carries
+          the 16-byte OTA blocks.
+
+features:
+  - type: "firmware_update"
+    dfu:
+      mechanisms: ["telink_ota"]
+      transport: "ble"
+      services: ["00010203-0405-0607-0809-0a0b0c0d1912"]
+      image:
+        signing: "unknown"
+        source: "unknown"
+        notes: >
+          No image is known to exist: the FitPro OTA cloud
+          (tomato.gulaike.com, tomato.jusonsmart.com) answers data: null for
+          M6/m6/M6S/LT716 (checked 2026-07-31). The stock flash dump in
+          rbaron/m6-reveng is the only known image. Telink's SDK images are
+          unsigned; nothing records whether this firmware checks more than
+          the per-packet CRC-16.
+      enter:
+        how: "unknown"
+        notes: >
+          The stock firmware reboots into an OTA identity, but which write
+          triggers it is not recorded. The known flow, from the sibling
+          LT716 platform, is Telink command indexes on 0000…2b12: prepare
+          0x00FF, start 0x01FF, end 0x02FF + index/~index + CRC-16, with
+          16-byte data blocks. Issuing OTA-start on the wrong handle can
+          soft-brick the band.
+      dfu_mode:
+        local_names: ["LT716_OTA"]
+        notes: >
+          "LT716_OTA" appears only in OTA mode (a string in the stock
+          firmware); it does not collide with the normal "M6" name. The
+          update-mode address is not recorded.
+      recovery:
+        interrupted: "unknown"
+        notes: >
+          A band soft-bricked by a bad OTA write is recoverable only over
+          the TLSR8232's SWS debug pins, e.g. with rbaron's
+          tlsr82-debugger-client (see helpful_urls).
+      verification: "reported"
+      notes: >
+        The service, data characteristic and OTA name come from the stock
+        firmware dump; the command sequence comes from xor.co.za's RE of the
+        identical LT716 platform. Nothing here has been run against a band.
+
+entities:
+  - platform: "sensor"
+    name: "Battery"
+    device_class: "battery"
+    unit: "%"
+    state_characteristic: "00002a19-0000-1000-8000-00805f9b34fb"
+    notes: "Reads the standard Battery Level u8 directly (0-100 percent); no custom formula."
+
+helpful_urls:
+  - title: "Reverse-engineering the M6 smart fitness band"
+    url: "https://rbaron.net/blog/2021/07/06/Reverse-engineering-the-M6-smart-fitness-band.html"
+    description: >-
+      rbaron's teardown, and the source of this spec's hardware facts: the Telink TLSR8232 SoC and
+      the ST7735 display.
+  - title: "rbaron/m6-reveng"
+    url: "https://github.com/rbaron/m6-reveng"
+    description: >-
+      Companion repo carrying the stock firmware dump this spec's flash offsets and hashes refer to,
+      plus the TLSR82 debugger client for reading it back.
+  - title: "Hacking a smartwatch (LT716)"
+    url: "https://xor.co.za/post/2022-11-30-hacking-smartwatch/"
+    description: >-
+      Full reverse engineering of the identical LT716 platform; the source of this spec's
+      0xCD-framed command protocol over Nordic UART.
+  - title: "lcd-badge-ble"
+    url: "https://github.com/DynamicDevices/lcd-badge-ble"
+    description: "Another client for this Telink LCD-badge hardware family."
+  - title: "Gadgetbridge: FitPro devices"
+    url: "https://gadgetbridge.org/gadgets/wearables/fitpro/"
+    description: "Gadgetbridge's support page for the FitPro protocol family."
+  - title: "Gadgetbridge issue #2955 (FitPro)"
+    url: "https://codeberg.org/Freeyourgadget/Gadgetbridge/issues/2955"
+    description: "Upstream issue thread on FitPro-protocol device support."
+# Vendor OTA cloud for the FitPro/M6 ecosystem: tomato.gulaike.com and
+# tomato.jusonsmart.com — endpoints verified alive 2026-07-31 but publish NO
+# M6/LT716 firmware (API returns data: null for M6/m6/M6S/LT716). Negative
+# result: no vendor firmware images exist for this device family.
+
+# Vendor-specific protocol detail this schema does not model. Namespaced so the
+# top level can stay closed; nothing here is a declared contract.
+protocol_details:
+  # --- Mis-attribution note (kept for reference; does NOT describe the M6) ---
+  misattribution_note:
+    veryfit_0af0_analysis: >
+      Earlier revisions of this spec documented the Veryfit 2.0
+      (com.veryfit.multi, APK SHA-256
+      98fab69b465f77f84b44d7ea859678a115474999691e72b2c814716a8aa6d530)
+      protocol — primary service 00000af0 with write/notify chars
+      00000af6/00000af7 and health channel 00000af1/00000af2, 20-byte fixed
+      frames (command ID at byte 0, key at byte 1), and Nordic legacy DFU
+      (00001530-...) for OTA — as the M6's protocol. That analysis is a
+      byte-accurate spec of the Veryfit 2.0 app (every UUID and command ID
+      verified against its decompiled smali) and remains valid for the
+      ID107/ID111-class bands Veryfit 2.0 actually targets (Nordic nRF51822
+      hardware generation) — see the dedicated spec
+      device-specs/devices/veryfit-2-fitness-band.yaml — but it is
+      MIS-ATTRIBUTED to the M6: the stock M6
+      firmware dump contains no occurrence of the 0AF0 UUID anywhere in its
+      512 kB flash, its GATT table is NUS + Telink OTA, and vendor listings
+      pair the M6 with the FitPro app. Nordic DFU belongs to the nRF51822-based
+      ID107 bands, not the Telink M6. References: rbaron/m6-reveng firmware
+      dump; xor.co.za LT716 platform RE.

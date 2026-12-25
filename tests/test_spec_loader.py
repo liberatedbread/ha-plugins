@@ -6,8 +6,10 @@ import pytest
 import yaml
 
 from custom_components.liberated_bread.spec.loader import (
+    SPEC_ALIASES,
     UniqueKeyLoader,
     load_specs,
+    resolve_spec,
 )
 
 VALID_SPEC_BLE = """
@@ -202,3 +204,41 @@ device:
         assert magic.device.identification.local_name_prefix == ""
     finally:
         loader_mod._OVERRIDES = None
+
+
+
+def test_inline_command_bindings_keep_their_values(tmp_path, caplog) -> None:
+    devices_dir = tmp_path / "devices"
+    devices_dir.mkdir(parents=True)
+    (devices_dir / "parameterized.yaml").write_text(
+        """
+device:
+  name: Parameterized Device
+  manufacturer: Test Maker
+  manufacturer_status: active
+  protocol: ble
+entities:
+  - platform: switch
+    name: Power
+    commands:
+      turn_on: {command: set_power, values: {enabled: 1}}
+      turn_off: {values: {enabled: 0}}
+      press: safe_command
+""",
+        encoding="utf-8",
+    )
+
+    entity = load_specs(tmp_path)["Parameterized Device"].entities[0]
+
+    assert entity.commands == {"turn_on": "set_power", "press": "safe_command"}
+    assert entity.command_values == {"turn_on": {"enabled": 1}}
+    assert "Skipping parameterized command binding turn_off" in caplog.text
+
+
+def test_historical_names_resolve_to_renamed_bundled_specs() -> None:
+    specs = load_specs()
+
+    for old_name, canonical_name in SPEC_ALIASES.items():
+        assert canonical_name in specs
+        assert resolve_spec(specs, old_name) is specs[canonical_name]
+    assert resolve_spec(specs, "not a spec") is None

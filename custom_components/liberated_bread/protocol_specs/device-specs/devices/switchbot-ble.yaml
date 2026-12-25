@@ -6,13 +6,27 @@ device:
   name: "SwitchBot BLE Device Family"
   manufacturer: "Wonderlabs, Inc. (SwitchBot)"
   manufacturer_status: "active"
+  testing:
+    status: untested
   protocol: "ble"
+  category: "switch"
   notes: >
     Family of BLE smart home devices: Bot (button pusher), Meter/TH (temp/humidity),
     Curtain, Motion Sensor, Contact Sensor, Color Bulb, LED Strip Light, Smart Lock,
     Plug Mini, Humidifier, and Meter Plus. Manufacturer publishes an open BLE API at
     github.com/OpenWonderLabs/SwitchBotAPI-BLE — this spec is a clean-room encoding
-    of that documentation plus community implementations (Danielhiversen/pySwitchbot).
+    of that documentation plus community implementations (sblibs/pySwitchbot,
+    formerly Danielhiversen/pySwitchbot).
+
+    SOURCES: the official SwitchBotAPI-BLE repo is stale (last commit 2024-10;
+    it documents only 11 device types — no Lock Pro/Lock Ultra, Blind Tilt,
+    Roller Shade, Meter Pro or Hub 2/3). pySwitchbot is the living
+    specification (~50 models), including AES-CTR command encryption on some
+    models. Its per-unit key (a one-byte key ID plus a 16-byte key) is
+    obtained once with the owner's SwitchBot account, either from the app's
+    Device Info page or from the account API, after which commands work
+    fully locally (see setup.methods). That is one-time account
+    provisioning, not account-free first setup.
 
     COMMUNICATION: all devices share the same service UUID and frame format.
     REQ frame (client→device) written to TX char: [0x57 magic][header byte]
@@ -23,9 +37,17 @@ device:
     0x07 encrypted, 0x08 unencrypted, 0x09 password error, 0x0A unsupported
     encryption, 0x0B mesh failure, 0x0C network failure.
 
-    DISCOVERY: service data UUID 0xFD3D in SCAN_RSP (firmware ≥v6.4), 0x000D
-    (older). Company ID 0x0969 (new) / 0x0059 (old) in manufacturer data.
-    Device type in service data byte 0 bits 6:0 — see variants below.
+    DISCOVERY: service data UUID 0xFD3D in SCAN_RSP (firmware ≥v6.4), 0x0D00
+    (older). The 0x0D00 form is app-confirmed: the vendor app's older
+    service-data UUID is 00000d00-0000-1000-8000-00805f9b34fb; the 0x000D
+    rendering in some community docs is wrong.
+    Company ID 0x0969 (new) / 0x0059 (old) in manufacturer data;
+    pySwitchbot's parser additionally accepts 0x02E5 (741).
+    Device type in service data byte 0 bits 6:0 (the vendor app masks byte 0
+    with 0x7F) — see variants below. The app also
+    defines "_ADD" device-type variants that toggle bit 5 (type byte XOR
+    0x20), e.g. Meter 0x54/0x74, Meter Pro 0x34/0x14; app-confirmed, not
+    hardware-tested.
     Advertised names vary per product: "WoHand" (Bot), "WoSensorTH" (Meter),
     "WoCurtain" (Curtain), etc.
 
@@ -35,22 +57,61 @@ device:
     Advertised name patterns are community-documented and may vary per firmware
     revision. Broadcast mode (SwitchBot/Simple/iBeacon) is selectable per device.
 
+    APP-CONFIRMED byte-for-byte (static analysis of the vendor app; not
+    hardware-tested): service/TX/RX UUIDs (note the app names cba20002 "RX"
+    and cba20003 "TX", i.e. device-centric, the reverse of this spec's
+    client-centric labels), company ID 0x0969 (its scan matcher looks for
+    "FF6909" = AD type 0xFF + little-endian 0x0969), frame magic 0x57,
+    header bit layout (encryption-mode field at bit position 4, command in
+    the low nibble), Bot frames 0x57 0x01 00/01/02 (press/on/off), and
+    type-byte masking (& 0x7F). These stay "reported"
+    in the schema's verification enum, which reserves "confirmed" for
+    observations on real hardware.
+
   identification:
     service_uuids:
       - "cba20d00-224d-11e6-9fb8-0002a5d5c51b"
     local_name_prefix: "Wo"
+    manufacturer_data:
+      company_id: 2409
+      company_id_hex: "0x0969"
+      description: >
+        0x0969 on firmware v6.4+. Older firmware advertises under 0x0059 (89,
+        Nordic Semiconductor) and pySwitchbot also parses 0x02E5 (741,
+        Espressif) — both recorded here in prose and deliberately NOT in
+        `additional_company_ids`, which the schema defines as equivalent to
+        `company_id`. Those two are the SoC vendors' own assignments, carried
+        by default by an enormous population of unrelated Nordic- and
+        ESP32-based products; treating them as equivalent would badge every one
+        of them a SwitchBot. Same reasoning as govee-h5075-thermo's exclusion
+        of Nokia's 0x0001. A consumer that has already identified a SwitchBot
+        some other way may use them to parse the payload.
 
   discovery:
     methods:
       - type: "ble_scan"
         ble:
-          service_uuids:
-            - "cba20d00-224d-11e6-9fb8-0002a5d5c51b"
-          service_data:
-            - "0000fd3d-0000-1000-8000-00805f9b34fb"
           manufacturer_data:
             company_id: 2409
-            description: "SwitchBot company ID 0x0969 (new firmware v6.4+); older: 0x0059 (89)"
+            description: "SwitchBot company ID 0x0969 on newer firmware; older SoC-vendor IDs are not accepted as identification."
+        notes: >
+          Newer firmware can omit the complete 128-bit communication-service
+          UUID list from SCAN_RSP, so this method requires only the supported
+          SwitchBot company-ID matcher. The 0xFD3D service-data UUID is not a
+          discovery key: the schema and mobile matcher have no `service_data`
+          field. Its payload still carries the battery layout in
+          protocol_details. If a unit does not advertise company 0x0969 or the
+          legacy service UUID below, select it manually rather than adding an
+          invisible service-data filter.
+      - type: "ble_scan"
+        ble:
+          service_uuids:
+            - "cba20d00-224d-11e6-9fb8-0002a5d5c51b"
+        notes: >
+          Legacy firmware only: use this separate method when the unit actually
+          advertises the 128-bit communication-service UUID. Do not require it
+          on newer firmware, and do not treat its presence as proof of the
+          newer service-data layout.
     identity:
       stable_keys: ["address"]
       display: "local_name"
@@ -60,16 +121,27 @@ device:
     required: false
     confidence: "high"
     notes: >
-      No provisioning — BLE connection only. Some devices (Lock, newer firmware)
-      may require a PIN/password for encrypted communication. Pairing is
-      optional for most devices; the Bot, Meter, and Curtain work with
-      unencrypted commands.
+      The unencrypted models (Bot, Meter and the other sensors in the official
+      BLE API) need no provisioning: BLE connection only, plus the optional
+      owner-set password where one was set. Encrypted models need a one-time
+      key from the owner's account (second method). Which models are
+      encrypted is per model and per firmware: OpenWonderLabs'
+      homebridge-switchbot names Lock / Lock Pro, Curtain 3, some Curtain 2
+      units on updated firmware, and some sensors and newer models, and says
+      the app's Device Info page is the authority. pySwitchbot treats the
+      Lock family and several newer lights, fans, humidifiers and the relay
+      switch as encrypted, but drives Curtain and Curtain 3 without a key —
+      the sources disagree on the curtains (see remaining_unknowns).
     methods:
       - type: "ble_direct"
-        verified: true
+        name: "Connect directly (unencrypted models)"
+        role: "variant"
+        verified: false
         description: >
-          Scan for the service UUID (0xFD3D service data or 0x0969 manufacturer
-          data), connect, optionally send password to enable encrypted commands.
+          Covers every model whose Device Info page in the SwitchBot app shows
+          no Encryption Key / Key ID fields. Scan for the service UUID (0xFD3D
+          service data or 0x0969 manufacturer data), connect, and, if the
+          owner set a password in the app, send it in the command frames.
         ble:
           pairing_required: false
         steps:
@@ -79,6 +151,48 @@ device:
               protocol: "ble_gatt"
           - action: "Connect and optionally authenticate with device password."
             actor: "client"
+      - type: "cloud_account"
+        name: "Copy the BLE encryption key once (encrypted models)"
+        role: "variant"
+        verified: false
+        description: >
+          Covers models whose Device Info page in the SwitchBot app shows an
+          Encryption Key and a Key ID (per homebridge-switchbot: Lock / Lock
+          Pro, Curtain 3, some updated Curtain 2, some sensors and newer
+          models). The owner copies both values from the app once; a wrong
+          key or key ID makes every BLE exchange with that unit fail. If the
+          fields are absent, the unit either needs no encryption or needs a
+          firmware update first. A second route is pySwitchbot's
+          scripts/get_encryption_key.py, which signs in to the SwitchBot
+          account API with the unit's MAC, the account username and the
+          password, and prints the key ID and key. It returns keys only to
+          the account that owns the device (a shared or family member gets
+          an API error, status 190), does not support accounts with
+          two-factor authentication, and needs a password set on accounts
+          created through Apple or Google sign-in. Neither route was run by
+          this project.
+        cloud:
+          provider: "SwitchBot account (in-app Device Info page, or the account API used by pySwitchbot)"
+          local_alternative: >
+            None known. Both documented routes need the device-owning account.
+            Once copied, the values are reused for every later local session;
+            nothing contacts the cloud again.
+        issues_credentials:
+          key_id:
+            user_entered: true
+            notes: "One byte, entered as 2 hex characters (pySwitchbot rejects any other length)."
+          encryption_key:
+            user_entered: true
+            notes: >
+              16-byte AES key, entered as 32 hex characters. Per unit and a
+              live credential: never log or commit it.
+        steps:
+          - action: "In the SwitchBot app, open the device, then Device Settings (gear icon), then Device Info."
+            actor: "user"
+            expect: "Encryption Key and Key ID fields are shown on models that use BLE encryption."
+          - action: "Copy the Encryption Key and Key ID into the local client."
+            actor: "user"
+            expect: "A 32-hex-character key and a 2-hex-character key ID stored by the client."
     factory_reset:
       confidence: "medium"
       effect: "Clears pairing info, timer settings, and encryption keys. Hold button for ~5 seconds on most devices."
@@ -94,10 +208,43 @@ device:
       notes: "Unpair from OS Bluetooth settings if previously bonded, then reconnect."
     credentials:
       wifi_passphrase_protection: "not_applicable"
-      stored_on_device: []
-      issued_to_client: []
-      notes: "BLE-only. Encryption is optional; Bot/Meter work with no auth."
+      stored_on_device:
+        - "BLE encryption key and key ID (encrypted models only)"
+        - "Owner-set password, if one was set"
+      issued_to_client:
+        - "key_id and encryption_key (encrypted models only, from the owner's account)"
+      notes: >
+        BLE-only. Bot and Meter work with no auth. The encrypted models' key
+        ID and key are issued through the owner's account once and then
+        reused locally; treat the key like a password.
 
+  pairing:
+    required: false
+    confidence: "medium"
+    # Optional per device: the encrypted models take a password inside the
+    # vendor's own frames rather than bonding at the link layer.
+    security_mode: "app_layer"
+    bonding: "optional"
+    pin:
+      source: "user_chosen"
+      notes: >
+        Set by the owner in the SwitchBot app on the models that support it,
+        and then required on every command to those models. Not a BLE passkey
+        — it is carried in the command frames.
+    notes: >
+      Bot and Meter accept unencrypted commands from any central, so the
+      common case needs no pairing at all. Two separate app-layer mechanisms
+      exist. The optional owner-set password (the `pin` above) is carried in
+      the command frames. The encrypted models (the Lock family, and per
+      homebridge-switchbot Curtain 3, some Curtain 2 on updated firmware and
+      some sensors and newer models) instead need the account-issued key ID
+      and 16-byte key from setup.methods. Neither is a link-layer bond. A
+      client should treat encryption as a per-model property, and the
+      presence of the Encryption Key field on the unit's Device Info page in
+      the app as the authority, rather than assuming either answer for the
+      family.
+    enter_pairing_mode:
+      required: false
   variants:
     - model: "Bot (WoHand)"
       identification:
@@ -110,15 +257,19 @@ device:
     - model: "Curtain (WoCurtain)"
       identification:
         local_name_prefix: "WoCurtain"
-      notes: "Device type 0x63 ('c') in service data. Curtain motor."
+      notes: "Device type 0x63 ('c') in service data. Curtain motor. homebridge-switchbot says some Curtain 2 units on updated firmware require the BLE encryption key; pySwitchbot drives the Curtain unencrypted. Check the unit's Device Info page in the app."
     - model: "Curtain 3"
       identification:
         local_name_prefix: "WoCurtain"
-      notes: "Device type 0x7B ('{') in service data. Curtain 3 variant."
+      notes: "Device type 0x7B ('{') in service data. Curtain 3 variant. homebridge-switchbot lists it as requiring the BLE encryption key and key ID; pySwitchbot drives it with the unencrypted Curtain code. Unresolved; check the unit's Device Info page in the app."
     - model: "Motion Sensor"
       identification:
-        local_name_prefix: "WoMotion"
-      notes: "Device type 0x73 ('s') in service data. PIR motion sensor."
+        local_name_prefix: "WoPresence"
+      notes: >
+        Device type 0x73 ('s') in service data. PIR motion sensor. Advertises
+        as "WoPresence" (pySwitchbot constant; real-world captures agree) —
+        "WoMotion" was only a synthetic enum label in node-switchbot, not the
+        advertised name.
     - model: "Contact Sensor"
       identification:
         local_name_prefix: "WoContact"
@@ -138,15 +289,19 @@ device:
     - model: "Smart Lock"
       identification:
         local_name_prefix: "WoLock"
-      notes: "Device type 0x6F ('o') in service data. Smart door lock."
+      notes: "Device type 0x6F ('o') in service data. Smart door lock. Encrypted: needs the key ID and encryption key (setup.methods); both homebridge-switchbot and pySwitchbot agree, and pySwitchbot's key script is documented for the locks."
     - model: "Humidifier"
       identification:
         local_name_prefix: "WoHumi"
       notes: "Device type 0x65 ('e') in service data."
     - model: "Meter Plus"
       identification:
-        local_name_prefix: "WoSensorTH"
-      notes: "Device type 0x69 ('i') in service data. Enhanced temp/humidity with display."
+        local_name_prefix: "WoMeterPlus"
+      notes: "Device type 0x69 ('i') in service data. Enhanced temp/humidity with display. Advertises as \"WoMeterPlus\" (pySwitchbot name map); \"WoSensorTH\" is the plain Meter."
+    - model: "Meter Pro"
+      notes: "Device type 0x34 ('4') in service data; \"_ADD\" variant 0x14. App-confirmed, not hardware-tested. Advertised local name not established."
+    - model: "Meter Pro CO2"
+      notes: "Device type 0x35 ('5') in service data; \"_ADD\" variant 0x15. App-confirmed, not hardware-tested. Advertised local name not established."
 
 services:
   - uuid: "cba20d00-224d-11e6-9fb8-0002a5d5c51b"
@@ -161,23 +316,65 @@ services:
           Header bits: [7:6]=version(0), [5:4]=encryption(0=none), [3:0]=command.
           Commands: 0x1=execute action, 0x2=get info, 0x3=set info,
           0x8=get time, 0x9=set time, 0xF=extended command.
+          The static property list above is best-effort: the vendor app reads
+          this characteristic's property bits at runtime and picks the write
+          type accordingly — write-without-response when
+          PROPERTY_WRITE_NO_RESPONSE (0x08) is set, else write-with-response
+          — so the bits vary per
+          device/firmware.
         commands:
           bot_press:
             description: "Bot: press and release the arm."
             value: [0x57, 0x01, 0x00]
-            verification: "confirmed"
+            verification: "reported"
           bot_turn_on:
             description: "Bot: press for 'on' in switch mode."
             value: [0x57, 0x01, 0x01]
-            verification: "confirmed"
+            verification: "reported"
           bot_turn_off:
             description: "Bot: press for 'off' in switch mode."
             value: [0x57, 0x01, 0x02]
-            verification: "confirmed"
+            verification: "reported"
+          find_device:
+            description: >
+              Find/locate action (action byte 0x03). App-confirmed
+              byte-for-byte: the vendor command generator emits this exact
+              frame for its find-device function. However, the official Bot
+              API assigns action 0x03 to push-stop and 0x04 to back, so do not
+              offer this as a Bot locate command without model-specific
+              evidence. The competing device-family behavior is not
+              hardware-tested.
+            value: [0x57, 0x01, 0x03]
+            verification: "reported"
+            advanced: true
+            advanced_reason: >
+              Not a locator on a Bot: action 0x03 is the Bot's push-stop, so
+              the arm extends and presses whatever it is mounted on (a light
+              switch, a kettle, a coffee machine) and holds it there. Send it
+              only where you can see the Bot; the Bot API's action 0x04
+              (57 01 04, back) raises the arm again.
           get_basic_info:
             description: "Get device basic info: battery%, firmware version, mode."
             value: [0x57, 0x02]
-            verification: "confirmed"
+            verification: "reported"
+          enter_ota:
+            description: >
+              Reboot into the firmware-update bootloader (command nibble 0x4,
+              no payload). This is the vendor app's shared entry step for every
+              BLE update stack (Nordic, Realtek, Freqchip). The device comes
+              back at its address + 1 (see the firmware_update features). A
+              password-protected device takes the password-framed form of
+              command 0x4, and an encrypted-protocol device (the Smart Lock)
+              takes the encrypted form. Only the plain frame is given here.
+              App-derived, not hardware-tested.
+            value: [0x57, 0x04]
+            advanced: true
+            advanced_reason: >
+              Takes the device out of service until an image is uploaded or
+              its bootloader times out. A Bot or Curtain stops responding, and a
+              Smart Lock stops locking or unlocking from the app. Send it only
+              as the first step of a firmware update you can complete.
+            verification: "reported"
           set_bot_mode:
             description: >
               Set Bot mode. Payload: [strength (always 100=0x64)][mode].
@@ -187,20 +384,20 @@ services:
             template: [0x57, 0x03, 0x64, "{mode}"]
             parameters:
               mode: { type: "uint8", min: 0, max: 255 }
-            verification: "confirmed"
+            verification: "reported"
           set_long_press_duration:
             description: "Set long press duration in seconds. Frame: 0x57 0x0F 0x08 [seconds]."
             template: [0x57, 0x0F, 0x08, "{seconds}"]
             parameters:
               seconds: { type: "uint8", min: 1, max: 255 }
-            verification: "confirmed"
+            verification: "reported"
           meter_read_sensor:
             description: >
               Meter/MeterTH: read current temperature and humidity via extended
               command 0x31. Send: 0x57 0x0F 0x31. Response payload:
               [fractional_temp_byte][integer_temp_byte][humidity_byte].
             value: [0x57, 0x0F, 0x31]
-            verification: "confirmed"
+            verification: "reported"
           meter_set_temperature_mode:
             description: >
               Set Meter temperature display: 0x01=Celsius, 0x02=Fahrenheit.
@@ -208,11 +405,11 @@ services:
             template: [0x57, 0x0F, 0x30, "{mode}"]
             parameters:
               mode: { type: "uint8", min: 1, max: 2 }
-            verification: "confirmed"
+            verification: "reported"
           meter_read_hardware_version:
             description: "Read Meter hardware version via 0x57 0x0F 0x14."
             value: [0x57, 0x0F, 0x14]
-            verification: "confirmed"
+            verification: "reported"
 
       - uuid: "cba20003-224d-11e6-9fb8-0002a5d5c51b"
         name: "RX (Device → Client)"
@@ -220,24 +417,85 @@ services:
         notes: >
           Notification channel from device to client. Response frame:
           [status byte][payload...]. Status: 0x01=OK, 0x02=ERROR, 0x03=BUSY,
-          0x05=unsupported, 0x06=low battery. For GetBasicInfo (0x02):
-          payload = [battery%][fw_version*0.1][strength][ADC_hi][ADC_lo]
+          0x05=unsupported, 0x06=low battery. Payload is command- and
+          model-specific; bytes 1 and 2 are not universally battery/firmware.
+          On a Bot's successful GetBasicInfo (0x02) response the payload is
+          [battery%][fw_version*0.1][strength][ADC_hi][ADC_lo]
           [motor_cal_hi][motor_cal_lo][timer_count][act_mode][hold_times]
-          [service_data_byte0][service_data_byte1]. For MeterReadSensor (0x31):
-          payload = [temp_frac][temp_int][humidity].
+          [service_data_byte0][service_data_byte1]. A Meter's GetBasicInfo
+          payload is instead four bytes: battery, firmware and the two service
+          data bytes. For MeterReadSensor (0x31), the payload is
+          [temp_frac][temp_int][humidity].
         format:
           - offset: 0
             length: 1
             name: "status"
             type: "uint8"
-          - offset: 1
-            length: 1
-            name: "battery_percent"
-            type: "uint8"
-          - offset: 2
-            length: 1
-            name: "firmware_version_raw"
-            type: "uint8"
+
+  - uuid: "36000001-0001-0002-0003-010203040506"
+    name: "SwitchBot Alternate Communication Service"
+    notes: >
+      App-confirmed, not hardware-tested: the vendor app falls back to this
+      service when cba20d00-... is absent, using 36000002 as the write channel
+      and 36000003 for notifications. The same UUID also appears as a
+      service-data
+      UUID. Which products/firmware expose it is not established.
+    characteristics:
+      - uuid: "36000002-0001-0002-0003-010203040506"
+        name: "Alternate TX (Client → Device)"
+        properties: ["write", "write_without_response"]
+        notes: "App-confirmed UUID, not hardware-tested."
+      - uuid: "36000003-0001-0002-0003-010203040506"
+        name: "Alternate RX (Device → Client)"
+        properties: ["notify", "read"]
+        notes: "App-confirmed UUID, not hardware-tested."
+
+  - uuid: "00001530-1212-efde-1523-785feabcd123"
+    name: "Legacy DFU Service (Nordic)"
+    notes: >
+      App-confirmed UUID, not hardware-tested. Nordic legacy DFU. The vendor
+      server's Nordic images for the Bot and Meter are legacy DFU packages
+      (dfu_version 0.5, 14-byte CRC16 init packet). The app detects Nordic
+      hardware when this UUID or cba20d00-… is among the device's advertised
+      UUIDs. Characteristic layout not extracted; the app's bundled Nordic
+      DFU library owns it (standard control point + packet).
+
+  - uuid: "0000fe59-0000-1000-8000-00805f9b34fb"
+    name: "Secure DFU Service (Nordic)"
+    notes: >
+      App-confirmed UUID, not hardware-tested. Nordic Secure DFU. The vendor
+      server's Nordic images for the Curtain, Smart Lock, Contact Sensor and
+      Motion Sensor are Secure DFU packages with ECDSA P-256 signed init
+      packets. Characteristic layout not extracted; the app's bundled Nordic
+      DFU library owns it.
+
+  - uuid: "0000d0ff-3c17-d293-8e48-14fe2e4da212"
+    name: "Realtek OTA Service"
+    notes: >
+      App-confirmed UUID, not hardware-tested. The vendor app hands this UUID
+      to its bundled Realtek DFU SDK as the OTA service. It is the update path
+      for Realtek RTL8762C hardware (see the firmware_update features).
+      Characteristic layout not extracted; the SDK owns it. foreo-peach-2.yaml
+      carries the same UUID, where it is an unused legacy Telink service.
+
+  - uuid: "02f00000-0000-0000-0000-00000000fe00"
+    name: "Freqchip OTA Service (Frequency-OTA)"
+    notes: >
+      App-confirmed, not hardware-tested. It is the OTA transport of the app's
+      Freqchip updaters, used on Freqchip hardware (see the firmware_update
+      features): write to ...ff01, notify on ...ff02. The app calls it
+      "Frequency-OTA"; it is the Freqchip OTA
+      profile (govee-rgbic-light.yaml carries the same 02f00000-…-fe00 /
+      …ff01 pair on its Freqchip hardware generation).
+    characteristics:
+      - uuid: "02f00000-0000-0000-0000-00000000ff01"
+        name: "Frequency-OTA TX (Client → Device)"
+        properties: ["write", "write_without_response"]
+        notes: "App-confirmed UUID, not hardware-tested."
+      - uuid: "02f00000-0000-0000-0000-00000000ff02"
+        name: "Frequency-OTA RX (Device → Client)"
+        properties: ["notify"]
+        notes: "App-confirmed UUID, not hardware-tested."
 
   - uuid: "0000180f-0000-1000-8000-00805f9b34fb"
     name: "Battery Service"
@@ -245,14 +503,426 @@ services:
       - uuid: "00002a19-0000-1000-8000-00805f9b34fb"
         name: "Battery Level"
         properties: ["read"]
-        notes: "Standard BLE battery level characteristic."
+        notes: >
+          UNVERIFIED — likely absent on most devices. The standard Battery
+          Service appears in neither the official BLE API docs nor the two
+          reference implementations (pySwitchbot, node-switchbot); all three
+          take battery from service-data byte 2 / the GetBasicInfo response.
+          The vendor app likewise never references 0x180F/0x2A19 — matches
+          appear only inside unrelated bundled SDKs
+          (Nordic/Realtek/Telink/Tuya), not in the vendor's own code.
+          Do not rely on this characteristic; treat it as a fallback to probe.
+        format:
+          - offset: 0
+            length: 1
+            name: "battery_level"
+            type: "uint8"
+            unit: "%"
+            device_class: "battery"
+            notes: >
+              The SIG-defined layout, declared so a consumer that does find
+              the characteristic can decode it. It says nothing about whether
+              a given SwitchBot exposes it — see the characteristic notes.
+
+features:
+  # How the vendor app picks an update stack. The choice is per unit, not
+  # per model: one model has shipped on several SoCs. The app's chipset
+  # selector checks, in order:
+  #   1. device type + hardware version. Bot, Meter, Meter Plus, Meter Pro,
+  #      Meter Pro CO2, Contact and Motion: hw 60-79 -> Freqchip,
+  #      hw 20-60 -> Realtek (60 goes to Freqchip). Curtain and Smart Lock:
+  #      hw 20-60 -> Realtek. Curtain 3: always Realtek.
+  #   2. otherwise, the UUIDs the unit advertises: 00001530-… or cba20d00-…
+  #      -> Nordic; 00021530-1212-efde-1523-785feabcd123 or cda20d00-… ->
+  #      Realtek; 00031530-… -> Telink; 00041530-… -> Freqchip; none -> Nordic.
+  # (A React Native device page can override the choice with a
+  # server-supplied mode string.) Which Nordic protocol a unit speaks, legacy
+  # or Secure, is decided by the Nordic DFU library from the bootloader's
+  # GATT. The per-model stack sets below are the stacks the selector can
+  # reach that ALSO have images on the vendor's firmware server. The server
+  # names images per chipset (…_app_V<n>.zip Nordic, …_rtl_app_… Realtek,
+  # …_freq_app_… Freqchip).
+  #
+  # Every BLE stack is entered the same way: the app sends enter_ota
+  # (0x57 0x04) on the command channel, then scans for the bootloader at
+  # the unit's address + 1. It increments the last byte only, so FF wraps to
+  # 00 with no carry. The app finds the bootloader by address, so its
+  # advertised name is not established.
+  - type: "firmware_update"
+    variants: ["Bot (WoHand)", "Meter / MeterTH (WoSensorTH)"]
+    dfu:
+      mechanisms: ["nordic_legacy_dfu", "realtek_ota", "freqchip_ota"]
+      transport: "ble"
+      services:
+        - "00001530-1212-efde-1523-785feabcd123"
+        - "0000d0ff-3c17-d293-8e48-14fe2e4da212"
+        - "02f00000-0000-0000-0000-00000000fe00"
+      image:
+        signing: "unknown"
+        source: "public_url"
+        format: "Per chipset. Nordic: legacy DFU zip (manifest dfu_version 0.5, .bin, 14-byte .dat). Realtek: RTL8762C OTA image (\"GM\" header). Freqchip: raw .bin."
+        notes: >
+          The Nordic images are unsigned. Their init packet is a 14-byte
+          legacy packet with a CRC16 and all-FF device type, revision and
+          application version. Signing of the Realtek and Freqchip images is
+          not established.
+
+          Public: the vendor serves every image from a world-readable S3
+          bucket whose listing is also open
+          (https://s3.amazonaws.com/www.wohand.com/?list-type=2&prefix=version/wocaotech/firmware/
+          enumerated 5,493 objects across about 100 directories on
+          2026-08-15). Images sit under https://s3.amazonaws.com/www.wohand.com/version/wocaotech/firmware/<directory>/,
+          here WoHand/ (Bot) and WoMeter/ (Meter). Names follow the chipset:
+          <Name>_app_V<n>.zip Nordic, <Name>_rtl_app_V<n>.bin Realtek,
+          <Name>_freq_app_V<n>.bin Freqchip, with _LATEST aliases, but many
+          directories hold irregular names (other products' files, test and
+          un-suffixed images), so enumerate the listing rather than build
+          a name, and do not treat a file's directory or alias as proof it
+          fits an unidentified unit. Example: WoHand/WoHand_app_V1066.zip
+          (Bot 1.066, Nordic) answered HTTP 200 with 53,737 bytes on
+          2026-11-11. Public readability is not a vendor signature and does
+          not bypass an encrypted model's key provisioning.
+      enter:
+        how: "command"
+        command: "enter_ota"
+      dfu_mode:
+        address_offset: 1
+        notes: "Bootloader at the unit's address + 1 (last byte only). The name is not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        Stack choice per unit follows the selector above. A unit with
+        hardware version 60-79 takes Freqchip, 20-59 takes Realtek, and any
+        other takes the stack its advertised UUIDs name, normally Nordic
+        (legacy DFU). The vendor server has all three image kinds for the
+        Bot, and Nordic, Realtek and Freqchip images for the Meter. From
+        static analysis of the vendor app and the vendor's published images,
+        not run on hardware.
+  - type: "firmware_update"
+    variants: ["Meter Plus"]
+    dfu:
+      mechanisms: ["realtek_ota", "freqchip_ota"]
+      transport: "ble"
+      services:
+        - "0000d0ff-3c17-d293-8e48-14fe2e4da212"
+        - "02f00000-0000-0000-0000-00000000fe00"
+      image:
+        signing: "unknown"
+        source: "public_url"
+        format: "Per chipset. Realtek: RTL8762C OTA image (\"GM\" header). Freqchip: raw .bin."
+        notes: "Public: the vendor's world-readable, listable firmware bucket, under https://s3.amazonaws.com/www.wohand.com/version/wocaotech/firmware/WoMeterPlus/. See the Bot / Meter entry for naming."
+      enter:
+        how: "command"
+        command: "enter_ota"
+      dfu_mode:
+        address_offset: 1
+        notes: "Bootloader at the unit's address + 1 (last byte only). The name is not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        Hardware version 60-79 takes Freqchip and 20-59 takes Realtek. The
+        vendor server has only Realtek and Freqchip images for the Meter
+        Plus, no Nordic ones. From static analysis of the vendor app and the
+        vendor's published images, not run on hardware.
+  - type: "firmware_update"
+    variants: ["Meter Pro", "Meter Pro CO2"]
+    dfu:
+      mechanisms: ["freqchip_ota"]
+      transport: "ble"
+      services: ["02f00000-0000-0000-0000-00000000fe00"]
+      image:
+        signing: "unknown"
+        source: "public_url"
+        format: "Raw Freqchip .bin."
+        notes: "Public: the vendor's world-readable, listable firmware bucket, under https://s3.amazonaws.com/www.wohand.com/version/wocaotech/firmware/<SKU-coded directory>/ (MeterPro_freq_app_V<n>.bin for the Meter Pro). See the Bot / Meter entry for naming."
+      enter:
+        how: "command"
+        command: "enter_ota"
+      dfu_mode:
+        address_offset: 1
+        notes: "Bootloader at the unit's address + 1 (last byte only). The name is not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        The app's selector would route hardware version 20-59 to Realtek,
+        but the vendor server has only Freqchip images for both models (its
+        Meter Pro and Meter Pro CO2 directories), so Freqchip is the one
+        stack with anything to deliver. From static analysis of the vendor
+        app and the vendor's published image list, not run on hardware.
+  - type: "firmware_update"
+    variants: ["Motion Sensor", "Contact Sensor"]
+    dfu:
+      mechanisms: ["nordic_secure_dfu", "freqchip_ota"]
+      transport: "ble"
+      services:
+        - "0000fe59-0000-1000-8000-00805f9b34fb"
+        - "02f00000-0000-0000-0000-00000000fe00"
+      image:
+        signing: "unknown"
+        source: "public_url"
+        format: "Per chipset. Nordic: Secure DFU zip (.bin + 140-byte protobuf .dat). Freqchip: raw .bin."
+        notes: >
+          The Nordic init packets are signed commands with an ECDSA P-256
+          signature (signature type 0, 64 bytes), so a Secure DFU bootloader
+          checks them against the vendor key. Signing of the Freqchip images
+          is not established. Public: the vendor's world-readable, listable firmware bucket, under https://s3.amazonaws.com/www.wohand.com/version/wocaotech/firmware/WoPresence/ and WoContact/. See the Bot / Meter entry for naming.
+      enter:
+        how: "command"
+        command: "enter_ota"
+      dfu_mode:
+        address_offset: 1
+        notes: "Bootloader at the unit's address + 1 (last byte only), which is also what a Secure DFU bootloader without bond sharing does. The name is not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        Hardware version 60-79 takes Freqchip, and any other takes the stack
+        its advertised UUIDs name, normally Nordic Secure DFU. The selector
+        would route 20-59 to Realtek, but the vendor server has no Realtek
+        images for these two models. Nordic and Freqchip images exist for
+        both. From static analysis of the vendor app and the vendor's
+        published images, not run on hardware.
+  - type: "firmware_update"
+    variants: ["Curtain (WoCurtain)", "Smart Lock"]
+    dfu:
+      mechanisms: ["nordic_secure_dfu", "realtek_ota"]
+      transport: "ble"
+      services:
+        - "0000fe59-0000-1000-8000-00805f9b34fb"
+        - "0000d0ff-3c17-d293-8e48-14fe2e4da212"
+      image:
+        signing: "unknown"
+        source: "public_url"
+        format: "Per chipset. Nordic: Secure DFU zip (.bin + 140-byte protobuf .dat). Realtek: RTL8762C OTA image (\"GM\" header)."
+        notes: >
+          The Nordic init packets are ECDSA P-256 signed. Signing of the
+          Realtek images is not established. Public: the vendor's world-readable, listable firmware bucket, under https://s3.amazonaws.com/www.wohand.com/version/wocaotech/firmware/WoCurtain/ and WoLock/ (WoLockPro/ and WoLockLite/ hold other lock models). See the Bot / Meter entry for naming.
+      enter:
+        how: "command"
+        command: "enter_ota"
+        notes: "The Smart Lock is one of the app's encrypted-protocol types, so it takes enter_ota in the encrypted framing."
+      dfu_mode:
+        address_offset: 1
+        notes: "Bootloader at the unit's address + 1 (last byte only). The name is not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        Hardware version 20-60 takes Realtek, and any other takes the stack
+        its advertised UUIDs name, normally Nordic Secure DFU. The vendor
+        server has Nordic and Realtek images for both models. From static
+        analysis of the vendor app and the vendor's published images, not
+        run on hardware.
+  - type: "firmware_update"
+    variants: ["Curtain 3"]
+    dfu:
+      mechanisms: ["realtek_ota"]
+      transport: "ble"
+      services: ["0000d0ff-3c17-d293-8e48-14fe2e4da212"]
+      image:
+        signing: "unknown"
+        source: "public_url"
+        format: "Realtek RTL8762C OTA image (\"GM\" header)."
+        notes: "Public: the vendor's world-readable, listable firmware bucket, under https://s3.amazonaws.com/www.wohand.com/version/wocaotech/firmware/WoCurtain3/. See the Bot / Meter entry for naming."
+      enter:
+        how: "command"
+        command: "enter_ota"
+      dfu_mode:
+        address_offset: 1
+        notes: "Bootloader at the unit's address + 1 (last byte only). The name is not established."
+      recovery:
+        interrupted: "unknown"
+      verification: "reported"
+      notes: >
+        The app's selector returns Realtek for this device type
+        unconditionally, and the vendor server has only Realtek images for
+        it. From static analysis of the vendor app and the vendor's published
+        images, not run on hardware.
+  - type: "firmware_update"
+    variants: ["Color Bulb", "LED Strip Light", "Plug Mini", "Humidifier"]
+    dfu:
+      mechanisms: ["vendor_cloud"]
+      transport: "cloud"
+      image:
+        signing: "unknown"
+        source: "device_pulls"
+        format: "ESP32-family image (the Color Bulb's is an ESP-IDF ESP32-C3 image)."
+      enter:
+        how: "unknown"
+        notes: >
+          The app has a generic Wi-Fi update step. It sends [0x57, 0x0F, 0x0A,
+          0x01, <target version>] on the command channel and polls with
+          [0x57, 0x0F, 0x0B]; the unit then downloads the image itself.
+          Which of these four models use that step, rather than a
+          model-specific one (the app has a separate Plug update step), is
+          not traced.
+      recovery:
+        interrupted: "unknown"
+      verification: "hypothesis"
+      notes: >
+        These are Wi-Fi products. Evidence that they update over Wi-Fi and
+        not through a BLE bootloader: the app explicitly skips the BLE
+        update check for the Humidifier. The vendor server has no
+        chipset-suffixed BLE images for any of the four, only plain Wi-Fi
+        images. Public Plug Mini research shows it fetching its image over
+        HTTP from the vendor server. The BLE path is not ruled out for the
+        Bulb and Strip. The app's selector would fall back to Nordic for
+        them if a BLE image were ever listed.
 
 entities:
   - platform: "switch"
     name: "Bot Press"
     state_characteristic: "cba20003-224d-11e6-9fb8-0002a5d5c51b"
-  - platform: "sensor"
-    name: "Battery"
-    device_class: "battery"
-    unit: "%"
-    state_characteristic: "00002a19-0000-1000-8000-00805f9b34fb"
+    commands:
+      turn_on: "bot_turn_on"
+      turn_off: "bot_turn_off"
+    notes: >
+      bot_turn_on / bot_turn_off act only when the Bot is configured in
+      two-state switch mode (set_bot_mode); in the default one-button mode
+      both perform a plain press.
+  - platform: "button"
+    name: "Press"
+    commands:
+      press: "bot_press"
+
+protocol_details:
+  discovery_limitations:
+    service_data_matching: false
+    notes: >
+      `service_data` is not a declared BLE discovery matcher in the schema or
+      mobile consumer. Do not move the 0xFD3D UUID back into `ble_scan` as if
+      it were executable. Newer firmware uses the company-ID method above;
+      legacy firmware uses the communication-service UUID method. Anything
+      else requires manual selection. The decoders below remain useful after
+      identification, including for clients that can read service data.
+
+  response_layouts:
+    common:
+      frame: "[status][payload...]; only status is universal"
+      status_offset: 0
+      status_values: "0x01 OK, 0x02 ERROR, 0x03 BUSY, 0x05 unsupported, 0x06 low battery"
+    get_basic_info:
+      command_hex: "57 02"
+      variants:
+        Bot:
+          response_hex: "01 64 2C 64 00 00 00 A1 00 00 00 48 00"
+          origin: "Official SwitchBot Bot BLE API, 0x02 Get Device Basic Info example"
+          fields:
+            - {offset: 0, length: 1, name: "status", type: "uint8"}
+            - {offset: 1, length: 1, name: "battery_percent", type: "uint8", unit: "%"}
+            - {offset: 2, length: 1, name: "firmware_version_raw", type: "uint8", scale: 0.1}
+            - {offset: 3, length: 1, name: "strength", type: "uint8"}
+            - {offset: 4, length: 2, name: "adc_raw", type: "uint16", endianness: "big"}
+            - {offset: 6, length: 2, name: "motor_calibration_raw", type: "uint16", endianness: "big"}
+            - {offset: 8, length: 1, name: "timer_count", type: "uint8"}
+            - {offset: 9, length: 1, name: "act_mode", type: "uint8"}
+            - {offset: 10, length: 1, name: "hold_times", type: "uint8"}
+            - {offset: 11, length: 1, name: "service_data_byte0", type: "uint8"}
+            - {offset: 12, length: 1, name: "service_data_byte1", type: "uint8"}
+        Meter:
+          response_hex: "01 50 29 54 00"
+          origin: "Synthetic full-layout vector with invented values; the official Meter document publishes the fields but no literal response example"
+          fields:
+            - {offset: 0, length: 1, name: "status", type: "uint8"}
+            - {offset: 1, length: 1, name: "battery_percent", type: "uint8", unit: "%"}
+            - {offset: 2, length: 1, name: "firmware_version_raw", type: "uint8", scale: 0.1}
+            - {offset: 3, length: 1, name: "service_data_byte0", type: "uint8"}
+            - {offset: 4, length: 1, name: "service_data_byte1", type: "uint8"}
+    meter_read_sensor:
+      command_hex: "57 0F 31"
+      response_hex: "01 05 16 3C"
+      origin: "Synthetic full-layout vector: 22.5 °C and 60% RH"
+      fields:
+        - {offset: 0, length: 1, name: "status", type: "uint8"}
+        - {offset: 1, length: 1, name: "temperature_fraction", type: "uint8", mask: 0x0F, scale: 0.1, unit: "temperature_c"}
+        - {offset: 2, length: 1, name: "temperature_integer_and_sign", type: "uint8", mask: 0x7F, unit: "temperature_c"}
+        - {offset: 3, length: 1, name: "humidity_percent", type: "uint8", mask: 0x7F, unit: "%"}
+      notes: >
+        Byte 2 bit 7 is the positive/negative flag and byte 3 bit 7 selects
+        Celsius/Fahrenheit. The masks above expose values, not unit conversion;
+        apply the sign and display-unit bits when consuming the reading.
+
+  advertisement_service_data:
+    uuid: "0000fd3d-0000-1000-8000-00805f9b34fb"
+    minimum_length: 3
+    fields:
+      - {offset: 0, length: 1, name: "device_type", type: "uint8", mask: 0x7F}
+      - {offset: 1, length: 1, name: "status", type: "uint8"}
+      - {offset: 2, length: 1, name: "battery_percent", type: "uint8", mask: 0x7F, unit: "%"}
+    entity_binding:
+      supported: false
+      reason: >
+        An advertisement is not a GATT characteristic, so no entity can bind
+        this decoder through `state_characteristic`. Do not restore the mostly
+        absent standard 0x2A19 entity merely to make battery visible; a client
+        needs an advertisement-service-data source or must report battery as
+        unavailable.
+    vectors:
+      - model: "Bot"
+        service_data_hex: "48 90 D9"
+        expected_battery_percent: 89
+        origin: "Published pySwitchbot test_bot advertisement fixture"
+      - model: "Meter"
+        service_data_hex: "54 00 E4 06 98 35"
+        expected_battery_percent: 100
+        origin: "Published pySwitchbot test_adv_parser Meter fixture; bytes 3-5 also carry readings"
+
+helpful_urls:
+  - title: "Home Assistant SwitchBot integration"
+    url: "https://www.home-assistant.io/integrations/switchbot/"
+    description: "HA core BLE integration; the production consumer of the SwitchBot BLE command set documented here."
+  - title: "SwitchBot: user manual downloads"
+    url: "https://us.switch-bot.com/pages/switchbot-user-manual"
+    kind: "vendor_support"
+    description: >
+      Vendor index of per-product manuals across the family this spec covers.
+  - title: "SwitchBot Curtain user manual"
+    url: "https://www.manualslib.com/manual/3776520/Switchbot-Curtain.html"
+    kind: "manual"
+    description: >
+      Manual for one of the encrypted models, whose app-set password this spec's pairing block records.
+
+evidence:
+  artifacts:
+    - type: "public_implementation"
+      artifact: "OpenWonderLabs/homebridge-switchbot 5.2.12, commit 28fd83bb8951ee82556a8d94fb203931da9aaa26 (2026-11-06), README section BLE Encryption Support"
+      url: "https://github.com/OpenWonderLabs/homebridge-switchbot/blob/28fd83bb8951ee82556a8d94fb203931da9aaa26/README.md#L208-L244"
+      obtained_via: "public GitHub clone, read 2026-11-11"
+      description: >
+        Vendor-organisation documentation of where an encrypted model's key
+        lives: the app's Device Settings > Device Info page shows an
+        Encryption Key and a Key ID on models that use BLE encryption, and
+        nothing on models that do not (or that need a firmware update
+        first). Names Lock / Lock Pro, Curtain 3, some updated Curtain 2,
+        and some sensors and newer models. Not run against hardware here.
+    - type: "public_implementation"
+      artifact: "sblibs/pySwitchbot 3.2.1, commit 458335de3c8c191b4988e8b0e82346dd2574841e (2026-11-11): scripts/get_encryption_key.py, README key-retrieval troubleshooting, the encrypted-device base class"
+      url: "https://github.com/sblibs/pySwitchbot/tree/458335de3c8c191b4988e8b0e82346dd2574841e"
+      obtained_via: "public GitHub clone, read 2026-11-11"
+      description: >
+        Account-API key retrieval (owner account only; no two-factor
+        support), the key ID / key lengths (2 and 32 hex characters), and
+        which device classes use encryption: the Lock family and several
+        newer lights, fans, humidifiers, the relay switch and others, but not
+        Curtain or Curtain 3. Its 1,551 offline tests passed; the key script
+        was not run and no owner key was read.
+    - type: "firmware_image"
+      artifact: "200 vendor firmware images (the newest one or two per file pattern for 26 BLE device directories), 2026-08-15"
+      url: "https://s3.amazonaws.com/www.wohand.com/?list-type=2&prefix=version/wocaotech/firmware/"
+      obtained_via: "vendor's publicly listable S3 firmware bucket; re-hashed 2026-11-11 (all 200 matched their recorded SHA-256), and WoHand/WoHand_app_V1066.zip re-fetched with HTTP 200"
+      sha256: "58b5b39863b41b7f70c3b5d55974abbbf4e6b964632dc6eff45569d8b0620dcd"
+      description: >
+        Source of the image formats, init-packet signing and per-model
+        chipset sets in the firmware_update features. The digest given is
+        WoHand_app_V1066.zip (Bot 1.066, Nordic legacy DFU, 53,737 bytes);
+        the per-file table is kept with the research notes, not committed.
+        No image was flashed and no device was contacted.
+
+remaining_unknowns:
+  - "Whether Curtain 3 (and which Curtain 2 firmware) requires the BLE encryption key: homebridge-switchbot says it does, pySwitchbot drives both curtains unencrypted. Resolving it needs a unit whose Device Info page in the app is checked, and an unencrypted command sent to it."
+  - "The full list of encrypted models. Neither source enumerates it; the app's Device Info page is the per-unit authority."
+  - "The encrypted command framing itself (how the key ID and the AES-CTR key wrap a 0x57 frame) is not transcribed here; pySwitchbot's encrypted-device class is the reference."
+  - "Whether a factory reset regenerates the encryption key, so that a key copied before the reset stops working."

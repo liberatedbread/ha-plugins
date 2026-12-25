@@ -8,8 +8,11 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 
 try:
+    from homeassistant.exceptions import HomeAssistantError
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 except ModuleNotFoundError:  # pragma: no cover - standalone import outside HA.
+    HomeAssistantError = Exception
+
     def async_get_clientsession(_: object) -> aiohttp.ClientSession:
         return aiohttp.ClientSession()
 
@@ -19,6 +22,10 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class CommandRefusedError(HomeAssistantError):
+    """The device answered, and said no."""
 
 
 class LiberatedBreadHttpClient:
@@ -49,6 +56,12 @@ class LiberatedBreadHttpClient:
         kwargs.setdefault("timeout", aiohttp.ClientTimeout(total=10))
         try:
             async with self.session.request(endpoint.method, url, **kwargs) as response:
+                if response.status in {400, 401, 403}:
+                    reason = (await response.text()).strip()[:200]
+                    raise CommandRefusedError(
+                        f"{self.host} refused {endpoint.name} "
+                        f"(HTTP {response.status}): {reason or 'no reason given'}"
+                    )
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "")
                 if "json" in content_type:
